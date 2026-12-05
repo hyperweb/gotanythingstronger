@@ -1,0 +1,14 @@
+{
+  "name": "gotanythingstronger-api",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "index.js",
+  "engines": { "node": ">=20" },
+  "scripts": { "start": "node index.js" },
+  "dependencies": {
+    "express": "5.1.0",
+    "pg": "8.13.1",
+    "nodemailer": "6.9.16"
+  }
+}
