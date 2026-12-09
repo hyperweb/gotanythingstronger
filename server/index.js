@@ -70,10 +70,14 @@ async function who(req) {
   const c = cookies(req), s = c.gas_s;
   const vid = /^[A-Za-z0-9_-]{20,64}$/.test(c.gas_v || "") ? "v_" + sha("voter:" + c.gas_v).slice(0, 22) : null; // anonymous voter id
   const email = s ? await store.getSession(sha(s)) : null;
-  if (!email) return { uid: null, email: null, host: false, member: false, vid };
-  const host = HOSTS.includes(email);
-  const member = host || !!(await store.get("allowed", email));
-  return { uid: uidFor(email), email, host, member, vid };
+  if (!email) return { uid: null, email: null, host: false, owner: false, member: false, vid };
+  // Owners (HOST_EMAILS on the server) always host and are the only ones who can hand out the host role.
+  // Hosts are members whose member record has host: true, set from Back bar → Members.
+  const owner = HOSTS.includes(email);
+  const al = owner ? null : await store.get("allowed", email);
+  const host = owner || !!al?.host;
+  const member = host || !!al;
+  return { uid: uidFor(email), email, host, owner, member, vid };
 }
 
 // ---------- Access rules (mirror of the members' app design) ----------
@@ -89,7 +93,11 @@ function canRead(u, col, id) {
 function canWrite(u, col, id, next, prev, op) {
   const own = u.member && id === u.uid;
   switch (col) {
-    case "sessions": case "notes": case "nomStatus": case "seatStatus": case "allowed": case "asks": case "attendance": case "runNotes": case "topicPrep": return u.host;
+    case "allowed": // only an owner can give or take away the host role, or remove a host
+      if (!u.host) return false;
+      if (op === "delete") return !prev?.host || u.owner;
+      return !!next?.host === !!prev?.host || u.owner;
+    case "sessions": case "notes": case "nomStatus": case "seatStatus": case "asks": case "attendance": case "runNotes": case "topicPrep": return u.host;
     case "topics":
       if (op === "create") return u.member && typeof next?.title === "string" && next.title.length <= 140;
       return u.host;
@@ -403,6 +411,8 @@ api.post("/doc", async (req, res) => { // body: {path, op: set|update|delete|add
     if (prev == null && limited(req, "voter", 10, 24 * 60 * 60000)) return res.status(429).json({ error: "rate_limited" });
   }
   await store.set(p.col, p.id, next); res.json({ ok: true });
+  if (p.col === "allowed" && !!next.host !== !!prev?.host) onHostRole(p.id, next, !!next.host, u.email).catch(e => console.warn(e.message));
+  if (p.col === "sessions") onCallHosts(next, prev, u.email).catch(e => console.warn(e.message));
   if (p.col === "nominations") {
     const before = new Set((prev?.items || []).map(i => i.id));
     for (const it of (next.items || []).filter(i => i && !before.has(i.id))) onReferral(u.uid, u.email, it).catch(e => console.warn(e.message));
@@ -450,6 +460,72 @@ api.post("/invite", async (req, res) => {
   res.json({ ok: true, mailed, link: mailed ? undefined : link }); // host-only: lets the host send the link themselves when email isn't connected
 });
 api.get("/mail-status", async (req, res) => { const u = await who(req); if (!u.host) return res.status(403).json({ error: "not_granted" }); res.json({ mail: !!mailer }); });
+
+// ---------- Host roles ----------
+// The host role (Back bar access) lives on the member record: allowed/<email>.host = true.
+// Each call can name a lead host and a host for each segment: sessions/<id>.leadHost and .segHosts.{stool,spot,pour,last} = {uid, name}.
+const SEG_NAMES = { stool: "Pull up a stool", spot: "the spotlight", pour: "the main pour", last: "last call" };
+// Members who can be picked to host: owners, plus everyone on the member list, with names from their roster card
+api.get("/team", async (req, res) => {
+  const u = await who(req); if (!u.host) return res.status(403).json({ error: "not_granted" });
+  const members = new Map((await store.list("members")).map(r => [r.id, r.data || {}]));
+  const out = new Map();
+  for (const e of HOSTS) out.set(e, { uid: uidFor(e), email: e, name: members.get(uidFor(e))?.name || (e === HOSTS[0] ? HOST_NAME : ""), host: true, owner: true });
+  for (const r of await store.list("allowed")) {
+    if (!validEmail(r.id) || out.has(r.id)) continue;
+    const uid = uidFor(r.id);
+    out.set(r.id, { uid, email: r.id, name: members.get(uid)?.name || r.data?.name || "", host: !!r.data?.host, owner: false, signedIn: !!r.data?.signedInAt });
+  }
+  res.json([...out.values()].sort((a, b) => (b.owner - a.owner) || (b.host - a.host) || (a.name || a.email).localeCompare(b.name || b.email)));
+});
+const rosterName = async uid => (await store.get("members", uid))?.name || "";
+async function emailForUid(uid) {
+  for (const e of HOSTS) if (uidFor(e) === uid) return e;
+  for (const r of await store.list("allowed")) if (uidFor(r.id) === uid) return r.id;
+  return null;
+}
+async function onHostRole(email, rec, on, byEmail) {
+  if (!on) return; // no email when the role is taken away
+  const first = ((await rosterName(uidFor(email))) || rec?.name || "").split(/\s+/)[0];
+  const by = (await rosterName(uidFor(byEmail))) || HOST_NAME;
+  await sendMail(email, "You've got the keys to the back bar", {
+    heading: first ? `${first}, you're a host now.` : "You're a host now.",
+    paras: [
+      `${esc(by.split(/\s+/)[0])} made you a host of Got Anything Stronger?. You can now open the <strong>Back bar</strong> in the members' area: run the call (timer, attendance, questions and the screen people see), prep topics, set up calls and invite people.`,
+      "You can run a single segment or the whole call. Whoever sets up the call picks who hosts what, and you'll get an email when you're on."
+    ],
+    button: { label: "Open the back bar", url: SITE_URL + "/#back-bar" }
+  }, { replyTo: byEmail || HOSTS[0] });
+}
+// Emails anyone newly assigned to host a call or a segment of it
+async function onCallHosts(next, prev, byEmail) {
+  if (!next?.date) return;
+  const roles = new Map(); // uid -> [what they're hosting]
+  const add = (h, what) => { if (h?.uid) roles.set(h.uid, [...(roles.get(h.uid) || []), what]); };
+  const was = new Set();
+  if (prev?.leadHost?.uid) was.add("lead:" + prev.leadHost.uid);
+  for (const [k, h] of Object.entries(prev?.segHosts || {})) if (h?.uid) was.add(k + ":" + h.uid);
+  if (next.leadHost?.uid && !was.has("lead:" + next.leadHost.uid)) add(next.leadHost, "the whole call");
+  for (const [k, h] of Object.entries(next.segHosts || {})) if (h?.uid && SEG_NAMES[k] && !was.has(k + ":" + h.uid)) add(h, SEG_NAMES[k]);
+  if (!roles.size) return;
+  const by = (await rosterName(uidFor(byEmail))) || HOST_NAME;
+  const when = `${fmtDay(next.date)}, ${fmtClock(next.start || "16:00")} to ${fmtClock(next.end || "17:30")} Eastern`;
+  for (const [uid, whats] of roles) {
+    const email = await emailForUid(uid); if (!email || email === byEmail) continue;
+    const first = ((await rosterName(uid)) || "").split(/\s+/)[0];
+    const list = whats.length > 1 ? whats.slice(0, -1).join(", ") + " and " + whats[whats.length - 1] : whats[0];
+    const subj = whats.includes("the whole call") ? "You're hosting the call" : "You're hosting " + list;
+    await sendMail(email, `${subj} on ${fmtShortDay(next.date)}`, {
+      heading: first ? `${first}, you're up.` : "You're up.",
+      paras: [
+        `${esc(by.split(/\s+/)[0])} has you hosting <strong>${esc(list)}</strong> at Got Anything Stronger? on <strong>${esc(when)}</strong>.`,
+        next.theme ? `<strong>Topic:</strong> "${esc(next.theme)}".` : "The topic is whatever the members vote in.",
+        "The run of show, the timer and the questions are all in the Back bar under Run the call. Pick the call at the top and your segment shows who's hosting it."
+      ],
+      button: { label: "Open Run the call", url: SITE_URL + "/#back-bar" }
+    }, { replyTo: byEmail || HOSTS[0] });
+  }
+}
 
 // ---------- Reminders (host) ----------
 // For everyone on the member list: are they RSVP'd for the next call, and is their member card filled in?
@@ -725,6 +801,15 @@ async function signInLink(email, to) {
   await store.putToken(sha(t), email, INVITE_DAYS * 24 * 60);
   return `${SITE_URL}/api/auth/verify?t=${t}&to=${to}`;
 }
+// "Your host this month: Terry. Dack has the spotlight." Empty when nobody's been assigned.
+function hostLine(call) {
+  const lead = call.leadHost?.name, segs = call.segHosts || {};
+  const parts = [];
+  if (lead) parts.push(`<strong>Your host this month:</strong> ${esc(lead)}.`);
+  const others = [["spot", "the spotlight"], ["pour", "the main pour"], ["last", "last call"]].filter(([k]) => segs[k]?.name && segs[k].name !== lead);
+  for (const [k, label] of others) parts.push(`${esc(segs[k].name)} has ${label}.`);
+  return parts.join(" ");
+}
 // Builds one reminder. withLinks=false for previews (no sign-in tokens created).
 async function buildCallReminder(stage, call, person, withLinks = true) {
   const first = (person.name || "").split(/\s+/)[0];
@@ -757,8 +842,9 @@ async function buildCallReminder(stage, call, person, withLinks = true) {
         heading: first ? `See you tomorrow, ${first}.` : "See you tomorrow.",
         paras: [
           `Quick reminder that Got Anything Stronger? is on tomorrow, <strong>${esc(when)}</strong>, on Zoom.`,
-          `<strong>This month's topic, voted in by the group:</strong> ${topic}.${call.topic ? " Bring a real example if you have one." : ""}`
-        ],
+          `<strong>This month's topic, voted in by the group:</strong> ${topic}.${call.topic ? " Bring a real example if you have one." : ""}`,
+          hostLine(call)
+        ].filter(Boolean),
         button: { label: "Join on Zoom", url: call.zoom },
         after: [
           `Or copy this link: <a href="${esc(call.zoom)}" style="color:#8a6a3a;word-break:break-all">${esc(call.zoom)}</a>`,

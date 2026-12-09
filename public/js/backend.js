@@ -59,11 +59,11 @@
   }
   const db = { doc: mkDoc, collection: mkCol };
 
-  const meP = json("/api/me").catch(() => ({ uid: null, email: null, host: false, member: false, vid: null }));
+  const meP = json("/api/me").catch(() => ({ uid: null, email: null, host: false, owner: false, member: false, vid: null }));
   const user = {
     id: async () => (await meP).uid,
     me: async () => { const m = await meP; return { id: m.uid, name: m.email ? m.email.split("@")[0] : "", email: m.email }; },
-    canEdit: async () => (await meP).host, isOwner: async () => (await meP).host,
+    canEdit: async () => (await meP).host, isOwner: async () => !!(await meP).owner,
     isMember: async () => (await meP).member,
     voterId: async () => { const m = await meP; return m.member ? m.uid : m.vid; },
     can: async () => !!(await meP).uid,

@@ -313,6 +313,8 @@ img{max-width:100%}[hidden]{display:none!important}
 #members .tabs a:hover{color:var(--cream)}
 #members .tabs a[aria-current="page"]{background:var(--amber);color:var(--amber-ink)}
 #members .tabs a.host{border:1px dashed var(--oak)}
+#members fieldset.hostset{border:1px solid rgba(243,233,220,.14);border-radius:12px;padding:12px 14px 14px;margin:4px 0 0}#members fieldset.hostset legend{padding:0 6px;font-weight:600}
+#members .ros-host{font-size:13px;opacity:.75}
 #members main{padding-block:28px 80px}
 #members .view[hidden]{display:none}
 #members .eyebrow{font-family:var(--mono);font-size:12px;letter-spacing:.14em;text-transform:uppercase;color:var(--amber)}
@@ -1209,6 +1211,16 @@ body.q-drag,body.q-drag *{cursor:grabbing!important;user-select:none}
           <label class="full">Theme (leave blank to use the top-voted topic)<input id="s-theme" maxlength="140"></label>
           <label class="full">Prompt questions, one per line<textarea id="s-prompts"></textarea></label>
           <label class="full">Video link<input id="s-zoom" type="url" placeholder="https://zoom.us/j/…"></label>
+          <fieldset class="full hostset"><legend>Who's hosting</legend>
+            <p class="muted small" style="margin:0 0 10px">The lead host runs the call and drives the timer, so they need the host role (Members tab). Any member can take a segment; leave one blank and the lead host has it. Anyone newly put on gets an email.</p>
+            <div class="f2">
+              <label class="full">Lead host<select id="s-lead" data-hostpick="lead"></select></label>
+              <label>Pull up a stool<select id="s-h-stool" data-hostpick="seg"></select></label>
+              <label>Spotlight<select id="s-h-spot" data-hostpick="seg"></select></label>
+              <label>The main pour<select id="s-h-pour" data-hostpick="seg"></select></label>
+              <label>Last call<select id="s-h-last" data-hostpick="seg"></select></label>
+            </div>
+          </fieldset>
           <div class="full row"><button class="btn pour" type="submit">Save call</button><button class="btn" type="button" id="s-new">New call</button><span class="muted small" id="s-editing"></span></div>
         </form>
         <ul class="list" id="sessList" style="margin-top:16px"></ul>
@@ -1312,10 +1324,10 @@ If you're in, request your seat here and I'll confirm it personally: gotanything
     </div>
 
     <div class="bb-pane grid g2" data-bbp="members" role="tabpanel" hidden>
-      <div class="panel"><h2>Members</h2><p class="muted small" style="margin-top:-4px">Signed in at least once. Remove takes away their access.</p><ul class="list" id="memberList"></ul></div>
+      <div class="panel"><h2>Members</h2><p class="muted small" style="margin-top:-4px">Signed in at least once. Remove takes away their access. Make host gives them the Back bar so they can run a segment or the whole call.</p><ul class="list" id="memberList"></ul></div>
       <div class="panel" style="align-self:start"><h2>Add to the member list</h2><p class="muted small" style="margin-top:-4px">Gives access without sending an email. To send an invitation, use the Invite tab.</p>
         <form id="allowForm" class="row" style="display:flex;flex-wrap:nowrap"><input id="allowEmail" type="email" placeholder="owner@agency.ca" aria-label="Member email" required><button class="btn sm pour" type="submit">Add</button></form>
-        <p class="muted small" style="margin:12px 0 0">Hosts are set on the server and don't appear here.</p></div>
+        <p class="muted small" style="margin:12px 0 0" id="hostRoleNote">Hosts can open the Back bar and run all or part of a call. Only an owner can make someone a host or take it away.</p></div>
     </div>
 
     <div class="bb-pane" data-bbp="reports" role="tabpanel" hidden>
@@ -1395,7 +1407,7 @@ function showInviteLink(body,link){const d=$('linkDlg');const first=(body.name||
 async function checkMail(){if(!isHost)return;try{const r=await fetch('/api/mail-status',{credentials:'same-origin'}).then(r=>r.json());$('mailOff').hidden=!!r.mail}catch(e){}}
 async function sendInvite(body,label){try{const r=await apiPost('/api/invite',body);if(r.mailed)toast('Invite sent to '+body.email);else showInviteLink(body,r.link);setTimeout(()=>window.__gasRefresh&&window.__gasRefresh(),50);return true}catch(e){toast(e.code==='invalid_email'?'That email doesn\'t look right':'That didn\'t send. Try again.');return false}}
 function inviteRow(onSend,label,prefill){const ta=h('textarea',{maxlength:1500,rows:5,placeholder:'Personal note (optional)',style:'margin-top:8px'});if(prefill)ta.value=prefill;const box=h('div',{style:'margin-top:8px'},ta,h('div',{class:'row',style:'margin-top:8px'},h('button',{class:'btn sm pour',type:'button',onclick:async e=>{e.target.disabled=true;const ok=await onSend(ta.value.trim());if(!ok)e.target.disabled=false}},label||'Send invite'),h('button',{class:'btn sm',type:'button',onclick:()=>box.replaceWith(trigger)},'Cancel')));let trigger;return t=>{trigger=t;return box}}
-let db=null,user=null,uid=null,isHost=false,canWrite=true,meName="";
+let db=null,user=null,uid=null,isHost=false,isOwner=false,canWrite=true,meName="";
 
 ["c-disc","n-disc"].forEach(id=>{const s=$(id);DISC.forEach(d=>{const o=document.createElement('option');o.textContent=d;s.appendChild(o)})});
 
@@ -1555,7 +1567,7 @@ async function seedStarter(){
   const tps=[['t-claude','"I ran this through Claude": when clients second-guess you with AI','How do you respond, and where is the AI actually right?'],['t-tools','Show and tell: the tools that make our jobs easier',"What you use daily, what you dropped, what you're overpaying for."],['t-pricing','Pricing, people and the future',"Clients expecting AI discounts, staff worried about their jobs, and what we'll sell in three years."],['t-rewire','Rewiring how we think: aligning with the new realities of AI','What we have to unlearn, not just which tools to add.']];
   await guard(async()=>{for(const [id,d] of ses)await db.doc('sessions/'+id).set({date:d,start:'16:00',end:'17:30',spotlight:'',theme:'',prompts:[],zoom:''});let i=0;for(const [id,t,w] of tps)await db.doc('topics/'+id).set({title:t,why:w,byId:null,status:'open',createdAt:new Date(Date.now()+i++*1000).toISOString()})},'Starter calls and topics loaded');
 }
-$('allowForm').addEventListener('submit',e=>{e.preventDefault();const em=$('allowEmail').value.trim().toLowerCase();if(!/.+@.+\..+/.test(em))return;guard(()=>db.doc('allowed/'+em).set({email:em,addedAt:new Date().toISOString()}),'Added '+em);$('allowEmail').value=''});
+$('allowForm').addEventListener('submit',e=>{e.preventDefault();const em=$('allowEmail').value.trim().toLowerCase();if(!/.+@.+\..+/.test(em))return;guard(()=>db.doc('allowed/'+em).set({...(S.allowed[em]||{}),email:em,addedAt:(S.allowed[em]||{}).addedAt||new Date().toISOString()}),'Added '+em);$('allowEmail').value=''});
 
 // RENDER
 let lastWasApp=null;
@@ -1581,6 +1593,7 @@ function renderInner(){try{renderAsksForMembers()}catch(e){}
   renderNext();renderTopics();renderRoster();renderAsk();renderMix();renderNotes();if(isHost)renderHost();
 }
 
+function hostedBy(s){const lead=s.leadHost&&s.leadHost.name;const seg=SEGKEYS.map((k,i)=>[i,(s.segHosts||{})[k]]).filter(([i,x])=>x&&x.name&&x.name!==lead).map(([i,x])=>x.name+' ('+['the stool','the spotlight','the main pour','last call'][i]+')');return [lead,...seg].filter(Boolean).join(', ')}
 function renderNext(){
   const s=nextSession(),box=$('nextCard');
   const up=upcoming();const sel=$('bk-session');const prev=sel.value;sel.replaceChildren(...up.map(x=>h('option',{value:x.id,text:shortDate(x.date)})));if(prev)sel.value=prev;
@@ -1593,6 +1606,7 @@ function renderNext(){
     h('div',{class:'mono muted small',style:'margin-top:6px',text:fmtTime(s.start||'16:00')+' to '+fmtTime(s.end||'17:30')+' Eastern · Free'}),
     h('div',{class:'row',style:'margin-top:14px'},h('span',{class:'pill '+(closed?'ok':'amber'),text:closed?'Theme locked':'Vote open until '+shortDate(addDays(s.date,-3))}),spot&&h('span',{class:'pill amber',text:'Spotlight: '+SPOT[spot.type]})),
     h('div',{class:'theme',text:th||'Theme decided by the vote'}),
+    hostedBy(s)&&h('p',{class:'small',style:'margin:8px 0 0'},h('span',{class:'muted',text:'Hosted by '}),hostedBy(s)),
     !closed&&th&&h('div',{class:'muted small',text:'Leading the vote right now. Not the conversation you want? Add a topic or upvote another.'}),
     spot&&spot.by&&h('p',{class:'small',style:'margin:10px 0 0'},h('span',{class:'muted',text:SPOT[spot.type]+': '}),nameOf(spot.by)+(spot.title?', "'+spot.title+'"':'')),
     prompts.length&&h('ol',{class:'prompts'},prompts.map(p=>h('li',{text:p}))),
@@ -1670,10 +1684,10 @@ function renderRos(){
   $('ros-clock').style.color=ros.left<=60?'var(--warn)':'';
   const s=sessById(rosSession());const sp=spotlightFor(s?{id:rosSession(),...s}:null);
   const segName=i=>i===1&&sp?'Spotlight: '+SPOT[sp.type]:SEGS[i][0];
-  $('ros-seg').textContent=ros.i<SEGS.length?segName(ros.i)+(ros.running?'':' · paused'):'Done. Cheers.';
+  $('ros-seg').textContent=ros.i<SEGS.length?segName(ros.i)+hostTag(s,ros.i)+(ros.running?'':' · paused'):'Done. Cheers.';
   $('ros-go').textContent=ros.running?'Pause':'Start';
   $('ros-bar').replaceChildren(...SEGS.map(([n,m],i)=>{const sp_=h('span',{class:i<ros.i?'done':i===ros.i?'now':'',style:'flex:'+m});if(i===ros.i){const pct=(1-ros.left/(m*60))*100;sp_.appendChild(h('i',{style:'width:'+pct+'%'}))}return sp_}));
-  $('ros-list').replaceChildren(...SEGS.map(([n,m],i)=>h('li',{class:i<ros.i?'done':i===ros.i?'now':''},h('span',{text:segName(i)}),h('span',{class:'mono',text:m+' min'}))));;renderWings();updatePop()
+  $('ros-list').replaceChildren(...SEGS.map(([n,m],i)=>h('li',{class:i<ros.i?'done':i===ros.i?'now':''},h('span',{text:segName(i)+hostTag(s,i)}),h('span',{class:'mono',text:m+' min'}))));;renderWings();updatePop()
 }
 function tick(){if(!ros.running)return;ros.left--;if(ros.left<0){ros.i++;if(ros.i>=SEGS.length){ros.running=false;clearInterval(ros.t)}else ros.left=SEGS[ros.i][1]*60}renderRos()}
 $('ros-go').onclick=()=>{if(ros.i>=SEGS.length)return;ros.running=!ros.running;clearInterval(ros.t);if(ros.running)ros.t=setInterval(tick,1000);renderRos()};
@@ -1684,15 +1698,33 @@ $('ros-reset').onclick=()=>{clearInterval(ros.t);ros={i:0,left:SEGS[0][1]*60,run
 $('ros-session').onchange=()=>renderHost();
 
 let editingSession=null;
-function fillSess(id){editingSession=id;const s=id?sessById(id):{};$('s-date').value=s.date||'';$('s-spot').value=s.spotlight||'';$('s-start').value=s.start||'16:00';$('s-end').value=s.end||'17:30';$('s-theme').value=s.theme||'';$('s-prompts').value=(s.prompts||[]).join('\n');$('s-zoom').value=s.zoom||'';$('s-editing').textContent=id?'Editing '+shortDate(s.date):''}
+function fillSess(id){editingSession=id;const s=id?sessById(id):{};$('s-date').value=s.date||'';$('s-spot').value=s.spotlight||'';$('s-start').value=s.start||'16:00';$('s-end').value=s.end||'17:30';$('s-theme').value=s.theme||'';$('s-prompts').value=(s.prompts||[]).join('\n');$('s-zoom').value=s.zoom||'';fillHostPicks(s);$('s-editing').textContent=id?'Editing '+shortDate(s.date):''}
 $('s-new').onclick=()=>fillSess(null);
+
+// ---------- Host roles: who can host (from /api/team) and who's hosting each call ----------
+const SEGKEYS=['stool','spot','pour','last'];
+let TEAM=[],teamAt=0;
+async function loadTeam(force){if(!isHost)return;if(!force&&Date.now()-teamAt<30000)return;teamAt=Date.now();try{const r=await fetch('/api/team',{credentials:'same-origin'});if(r.ok){TEAM=await r.json();fillHostPicks(editingSession?sessById(editingSession):null,true);try{renderHost()}catch(e){}}}catch(e){}}
+function teamLabel(t){return (t.name||t.email)+(t.owner?' (owner)':t.host?' (host)':'')}
+function fillHostPicks(s,keep){s=s||{};document.querySelectorAll('[data-hostpick]').forEach(sel=>{const lead=sel.dataset.hostpick==='lead';const key=lead?null:sel.id.replace('s-h-','');
+  const cur=keep?sel.value:((lead?s.leadHost:(s.segHosts||{})[key])||{}).uid||'';
+  const pool=TEAM.filter(t=>lead?t.host:true);const opts=[h('option',{value:'',text:lead?'Default ('+(((TEAM.find(t=>t.owner)||{}).name)||'the owner')+')':'The lead host'})];
+  for(const t of pool)opts.push(h('option',{value:t.uid,text:teamLabel(t)}));
+  const saved=lead?s.leadHost:(s.segHosts||{})[key];if(cur&&!pool.some(t=>t.uid===cur)&&saved&&saved.uid===cur)opts.push(h('option',{value:cur,text:(saved.name||'Saved host')+' (no longer listed)'}));
+  sel.replaceChildren(...opts);sel.value=cur})}
+function readHostPicks(){const pick=id=>{const v=$(id).value;if(!v)return null;const t=TEAM.find(x=>x.uid===v);const prev=sessById(editingSession)||{};const old=[prev.leadHost,...Object.values(prev.segHosts||{})].find(x=>x&&x.uid===v);return {uid:v,name:(t&&(t.name||t.email.split('@')[0]))||(old&&old.name)||''}};
+  const segHosts={};for(const k of SEGKEYS){const p=pick('s-h-'+k);if(p)segHosts[k]=p}return {leadHost:pick('s-lead'),segHosts}}
+// Who runs segment i of call s: its own host, else the lead host
+function segHostName(s,i){if(!s)return '';const sh=(s.segHosts||{})[SEGKEYS[i]];return (sh&&sh.name)||(s.leadHost&&s.leadHost.name)||''}
+function hostTag(s,i){const n=segHostName(s,i);return n?' · '+n:''}
+function setHostRole(a,on){const name=a.name||a.email;if(!confirm(on?'Make '+name+' a host? They get the Back bar and an email saying so.':'Take the host role away from '+name+'? They stay a member.'))return;guard(()=>db.doc('allowed/'+a.email).update({host:on,hostSetAt:new Date().toISOString()}),on?name+' is a host':name+' is a member again').then(()=>{teamAt=0;loadTeam()})}
 
 function renderHost(){
   const all=sessionsSorted();
   const rsel=$('ros-session'),rv=rsel.value;rsel.replaceChildren(...all.map(s=>h('option',{value:s.id,text:shortDate(s.date)})));rsel.value=rv||(nextSession()||{}).id||'';
   const nsel=$('nt-session'),nv=nsel.value;const past=all.filter(s=>s.date<=todayET());nsel.replaceChildren(...(past.length?past:all).slice().reverse().map(s=>h('option',{value:s.id,text:shortDate(s.date)})));if(nv)nsel.value=nv;
   const sid=rosSession(),s=sessById(sid);
-  if(s){const sp=spotlightFor({id:sid,...s});$('ros-info').replaceChildren(h('div',{class:'theme',style:'font-size:22px;margin:0 0 6px',text:themeFor(s)||'Theme from the vote'}),sp&&h('div',{class:'muted',text:'Spotlight: '+SPOT[sp.type]+(sp.by?' · '+nameOf(sp.by):'')+(sp.title?' · '+sp.title:'')}),(s.prompts||[]).length&&h('ol',{class:'prompts'},s.prompts.map(p=>h('li',{text:p}))));const y=yesFor(sid);$('ros-faces').replaceChildren(...(y.length?y.map(face):[h('div',{class:'muted small',text:'No yeses yet.'})]))}
+  if(s){const sp=spotlightFor({id:sid,...s});$('ros-info').replaceChildren(h('div',{class:'theme',style:'font-size:22px;margin:0 0 6px',text:themeFor(s)||'Theme from the vote'}),s.leadHost&&s.leadHost.name&&h('div',{class:'muted',text:'Lead host: '+s.leadHost.name}),sp&&h('div',{class:'muted',text:'Spotlight: '+SPOT[sp.type]+(sp.by?' · '+nameOf(sp.by):'')+(sp.title?' · '+sp.title:'')}),(s.prompts||[]).length&&h('ol',{class:'prompts'},s.prompts.map(p=>h('li',{text:p}))));const y=yesFor(sid);$('ros-faces').replaceChildren(...(y.length?y.map(face):[h('div',{class:'muted small',text:'No yeses yet.'})]))}
   else{$('ros-info').replaceChildren(h('div',{class:'muted',text:'Add a call below.'}));$('ros-faces').replaceChildren()}
   renderRos();
   $('sessList').replaceChildren(...all.slice().reverse().map(x=>{const y=yesFor(x.id).length,m=Object.keys(S.rsvps).filter(id=>rsvpOf(id,x.id)==='maybe').length;return h('li',{class:'row between'},h('div',null,h('div',{text:fmtDate(x.date)}),h('div',{class:'by',text:y+' yes · '+m+' maybe · '+(themeFor(x)||'theme from vote')})),h('button',{class:'btn sm',type:'button',onclick:()=>fillSess(x.id)},'Edit'))}));
@@ -1706,7 +1738,7 @@ function renderHost(){
     h('div',{class:'by',style:'margin:4px 0',text:[r.role,r.size,r.discipline].filter(Boolean).join(' · ')}),h('div',{class:'small mono',text:r.email||''}),
     r.linkedin&&/^https:\/\//.test(r.linkedin)&&h('a',{class:'small',href:r.linkedin,target:'_blank',rel:'noopener',text:'LinkedIn'}),
     (r.status||'new')==='new'&&h('div',{class:'row',style:'margin-top:8px'},h('button',{class:'btn sm pour',type:'button',onclick:e=>{const row=e.target.parentNode;row.replaceWith(inviteRow(note=>sendInvite({email:r.email,name:r.name,note,kind:'seat',refId:r.id}),'Send invite',inviteNoteFor(r.name,r.discipline))(row))}},'Invite'),h('button',{class:'btn sm',type:'button',onclick:()=>guard(()=>db.doc('seatStatus/'+r.id).set({status:'declined'}),'Declined')},'Decline')))):[h('li',{class:'muted small',text:'No requests yet.'})]));
-  renderAccess(noms,reqs);try{ntAtt()}catch(e){}try{loadReminders()}catch(e){}try{loadCallReminders()}catch(e){}
+  renderAccess(noms,reqs);try{loadTeam()}catch(e){}try{ntAtt()}catch(e){}try{loadReminders()}catch(e){}try{loadCallReminders()}catch(e){}
   try{renderTopicPrep()}catch(e){console.error(e)}
   $('seedBox').replaceChildren(...(Object.keys(S.sessions).length?[]:[h('button',{class:'btn sm',type:'button',onclick:seedStarter},'Load the starter calls and topics')]));
   // Health
@@ -2014,8 +2046,8 @@ function updatePopBody(){const w=popWin;if(!w||w.closed)return;const d=w.documen
 function updatePop(){const w=popWin;if(!w||w.closed){popWin=null;return}const d=w.document;const g=id=>d.getElementById(id);if(!g('pClock'))return;
   const sid=rosSession(),s=sessById(sid);const sp=s?spotlightFor({id:sid,...s}):null;const name=i=>i===1&&sp?'Spotlight: '+SPOT[sp.type]:SEGS[i][0];
   const mm=Math.floor(Math.max(0,ros.left)/60),ss=Math.max(0,ros.left)%60;
-  g('pSeg').textContent=ros.i<SEGS.length?(ros.i+1)+'/4 · '+name(ros.i)+(ros.running?'':' · paused'):'Done. Cheers.';
-  g('pNext').textContent=ros.i+1<SEGS.length?'Next: '+SEGS[ros.i+1][0]:'';
+  g('pSeg').textContent=ros.i<SEGS.length?(ros.i+1)+'/4 · '+name(ros.i)+hostTag(s,ros.i)+(ros.running?'':' · paused'):'Done. Cheers.';
+  g('pNext').textContent=ros.i+1<SEGS.length?'Next: '+SEGS[ros.i+1][0]+hostTag(s,ros.i+1):'';
   const c=g('pClock');c.textContent=String(mm).padStart(2,'0')+':'+String(ss).padStart(2,'0');c.className='clock'+(ros.left<=60&&ros.i<SEGS.length?' warn':'');
   g('pGo').textContent=ros.running?'Pause':'Start';
   const bar=g('pBar');bar.innerHTML='';SEGS.forEach(([n,m],i)=>{const it=d.createElement('i');it.style.flex=m;if(i<ros.i)it.className='done';if(i===ros.i){const b=d.createElement('b');b.style.width=((1-ros.left/(m*60))*100)+'%';it.appendChild(b)}bar.appendChild(it)});
@@ -2126,8 +2158,10 @@ function renderAccess(noms,reqs){
   $('invitedList').replaceChildren(...(invited.length?invited.map(a=>{const days=a.invitedAt?Math.floor((Date.now()-Date.parse(a.invitedAt))/864e5):null;
     return h('li',{class:'row between'},h('div',null,h('div',{text:(a.name?a.name+' · ':'')+a.email}),h('div',{class:'by',text:(a.invitedAt?'Invited '+fmtDay(a.invitedAt)+(days>=7?' · link expired':''):'Added '+fmtDay(a.addedAt)+' · no invite sent')+(a.via?' · via '+({seat:'seat request',referral:'referral',direct:'direct invite'}[a.via]||a.via):'')})),
       h('div',{class:'row'},h('button',{class:'btn sm pour',type:'button',onclick:async e=>{e.target.disabled=true;await sendInvite({email:a.email,name:a.name||'',note:'',kind:'direct'});e.target.disabled=false}},a.invitedAt?'Resend invite':'Send invite'),h('button',{class:'btn sm',type:'button',onclick:()=>{if(confirm('Remove '+a.email+' from the member list?'))guard(()=>db.doc('allowed/'+a.email).delete(),'Removed')}},'Remove')))}):[h('li',{class:'muted small',text:'Nobody waiting. Everyone you\'ve invited has signed in.'})]));
-  $('memberList').replaceChildren(...(mem.length?mem.map(a=>h('li',{class:'row between'},h('div',null,h('div',{text:(a.name?a.name+' · ':'')+a.email}),h('div',{class:'by',text:'Joined '+fmtDay(a.signedInAt)+' · last in '+fmtDay(a.lastSignInAt||a.signedInAt)})),
-    h('button',{class:'btn sm',type:'button',onclick:()=>{if(confirm('Remove '+a.email+'? They lose access to the members\' area.'))guard(()=>db.doc('allowed/'+a.email).delete(),'Removed')}},'Remove'))):[h('li',{class:'muted small',text:'No members have signed in yet.'})]));
+  const hostFirst=(x,y)=>(!!y.host-!!x.host);
+  $('memberList').replaceChildren(...(mem.length?mem.slice().sort(hostFirst).map(a=>({...a,name:(TEAM.find(t=>t.email===a.email)||{}).name||a.name})).map(a=>h('li',{class:'row between'},h('div',null,h('div',null,(a.name?a.name+' · ':'')+a.email,a.host&&h('span',{class:'pill ok',style:'margin-left:8px',text:'Host'})),h('div',{class:'by',text:'Joined '+fmtDay(a.signedInAt)+' · last in '+fmtDay(a.lastSignInAt||a.signedInAt)})),
+    h('div',{class:'row'},isOwner&&h('button',{class:'btn sm'+(a.host?'':' pour'),type:'button',onclick:()=>setHostRole(a,!a.host)},a.host?'Remove host':'Make host'),
+    (!a.host||isOwner)&&h('button',{class:'btn sm',type:'button',onclick:()=>{if(confirm('Remove '+a.email+'? They lose access to the members\' area.'))guard(()=>db.doc('allowed/'+a.email).delete(),'Removed')}},'Remove')))):[h('li',{class:'muted small',text:'No members have signed in yet.'})]));
   const pend=reqs.filter(r=>(r.status||'new')==='new').length+noms.filter(n=>(n.status||'pending')==='pending').length;
   const nb=(id,n,hot)=>{const el=$(id);el.textContent=n?String(n):'';el.classList.toggle('hot',!!hot&&n>0)};
   nb('bbn-requests',pend,true);nb('bbn-invited',invited.length);nb('bbn-members',mem.length);
@@ -2237,7 +2271,7 @@ function inviteNoteFor(name,discipline){const cat=INV_CATS.find(c=>c[0]===discip
 $('invForm').onsubmit=async e=>{e.preventDefault();const ok=await sendInvite({email:$('inv-email').value.trim().toLowerCase(),name:$('inv-name').value.trim(),note:invNote(),kind:'direct'});if(ok){const st=$('inv-style').value,cat=$('inv-cat').value;e.target.reset();$('inv-style').value=st;$('inv-cat').value=cat;$('inv-cat').dispatchEvent(new Event('change'))}};
 $('askHostForm').onsubmit=e=>{e.preventDefault();const title=$('ah-title').value.trim();if(!title)return;const notify=$('ah-notify').checked;guard(()=>db.collection('asks').add({title,detail:$('ah-detail').value.trim(),notify,status:'open',createdAt:new Date().toISOString()}),notify?'Posted and emailed to members':'Posted');e.target.reset();$('ah-notify').checked=true};
 $('bookForm').onsubmit=e=>{e.preventDefault();const sid=$('bk-session').value;if(!sid){$('bkNote').textContent='No upcoming calls to book yet.';return}const taken=bookingsFor(sid).find(b=>b.id!==uid);if(taken){$('bkNote').textContent='That call already has a spotlight booked by '+nameOf(taken.id)+'. Pick another date.';return}const cur=(S.bookings[uid]||{}).map||{};guard(()=>db.doc('bookings/'+uid).set({map:{...cur,[sid]:{type:$('bk-type').value,title:$('bk-title').value.trim()}}}),'Spotlight booked');$('bkNote').textContent=''};
-$('sessForm').onsubmit=e=>{e.preventDefault();const data={date:$('s-date').value,start:$('s-start').value,end:$('s-end').value,spotlight:$('s-spot').value,theme:$('s-theme').value.trim(),prompts:lines($('s-prompts').value),zoom:$('s-zoom').value.trim()};const id=editingSession||('call-'+data.date);guard(()=>db.doc('sessions/'+id).set(data),'Call saved');fillSess(id)};
+$('sessForm').onsubmit=e=>{e.preventDefault();const data={date:$('s-date').value,start:$('s-start').value,end:$('s-end').value,spotlight:$('s-spot').value,theme:$('s-theme').value.trim(),prompts:lines($('s-prompts').value),zoom:$('s-zoom').value.trim(),...readHostPicks()};const id=editingSession||('call-'+data.date);guard(()=>db.doc('sessions/'+id).set(data),'Call saved');fillSess(id)};
 $('noteForm').onsubmit=async e=>{e.preventDefault();const sid=$('nt-session').value;if(!sid){toast('Add a call first');return}try{await db.doc('notes/'+sid).set({theme:$('nt-theme').value.trim(),insights:lines($('nt-ins').value),opportunities:lines($('nt-opp').value),give:$('nt-give').value.trim(),publishedAt:new Date().toISOString()})}catch(err){toast('Those notes didn\'t save. Try again.');return}if(!$('nt-email').checked){toast('Notes published');return}try{const r=await apiPost('/api/notes/send',{sid});toast('Notes published and emailed to '+r.sent+(r.sent===1?' person':' people'))}catch(err){toast(err.code==='mail_not_configured'?'Notes published. Email isn\'t connected yet, so nothing was sent.':'Notes published, but the email didn\'t send.')}};
 
 window.addEventListener('hashchange',render);
@@ -2258,7 +2292,7 @@ function signInUI(){
   if(!db){status('Couldn\'t reach the members\' database. Check your connection and reload.');return}
   try{
     uid=await user.id();voterId=await user.voterId();
-    if(uid){const me=await user.me();meName=me&&me.name||'';isMember=await user.isMember();isHost=await user.canEdit();}
+    if(uid){const me=await user.me();meName=me&&me.name||'';isMember=await user.isMember();isHost=await user.canEdit();isOwner=await user.isOwner();}
   }catch(e){}
   const out=h('a',{href:'#tonight',class:'small',style:'color:var(--smoke)',onclick:e=>{e.preventDefault();authApi.signOut()}},'Sign out');
   if(!uid){signInUI();if(/signin=expired/.test(location.search))toast('That sign-in link expired or was already used. Request a new one.');$('meChip').replaceChildren(h('span',{text:'Not signed in'}))}
