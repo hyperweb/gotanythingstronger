@@ -1300,6 +1300,10 @@ If you're in, request your seat here and I'll confirm it personally: gotanything
     </div>
 
     <div class="bb-pane" data-bbp="remind" role="tabpanel" hidden>
+      <div class="panel" style="margin-bottom:18px"><h2>Automatic call reminders</h2><p class="muted small" style="margin-top:-4px">These go out on their own for every call. Three days before: the topic is locked. The day before and one hour before: the Zoom link, to everyone RSVP'd yes or maybe. Nobody gets the same email twice, and people who RSVP late still get the ones that haven't passed. All times are Eastern.</p>
+        <div class="row" id="crToggles" style="gap:14px;flex-wrap:wrap;margin:10px 0 4px"></div>
+        <div id="crCalls"><p class="muted small">Loading…</p></div>
+      </div>
       <div class="panel"><h2>Reminders</h2><p class="muted small" style="margin-top:-4px">Everyone on the member list, checked for two things: an RSVP for the next call and a finished member card. Each reminder includes a fresh sign-in link that lands them on the right page.</p>
         <div id="rmSummary" class="rm-summary"></div>
         <div class="row" id="rmBulk" style="margin:14px 0 4px;gap:8px;flex-wrap:wrap"></div>
@@ -1702,7 +1706,7 @@ function renderHost(){
     h('div',{class:'by',style:'margin:4px 0',text:[r.role,r.size,r.discipline].filter(Boolean).join(' · ')}),h('div',{class:'small mono',text:r.email||''}),
     r.linkedin&&/^https:\/\//.test(r.linkedin)&&h('a',{class:'small',href:r.linkedin,target:'_blank',rel:'noopener',text:'LinkedIn'}),
     (r.status||'new')==='new'&&h('div',{class:'row',style:'margin-top:8px'},h('button',{class:'btn sm pour',type:'button',onclick:e=>{const row=e.target.parentNode;row.replaceWith(inviteRow(note=>sendInvite({email:r.email,name:r.name,note,kind:'seat',refId:r.id}),'Send invite',inviteNoteFor(r.name,r.discipline))(row))}},'Invite'),h('button',{class:'btn sm',type:'button',onclick:()=>guard(()=>db.doc('seatStatus/'+r.id).set({status:'declined'}),'Declined')},'Decline')))):[h('li',{class:'muted small',text:'No requests yet.'})]));
-  renderAccess(noms,reqs);try{ntAtt()}catch(e){}try{loadReminders()}catch(e){}
+  renderAccess(noms,reqs);try{ntAtt()}catch(e){}try{loadReminders()}catch(e){}try{loadCallReminders()}catch(e){}
   try{renderTopicPrep()}catch(e){console.error(e)}
   $('seedBox').replaceChildren(...(Object.keys(S.sessions).length?[]:[h('button',{class:'btn sm',type:'button',onclick:seedStarter},'Load the starter calls and topics')]));
   // Health
@@ -2078,10 +2082,39 @@ function renderReminders(){const list=$('rmList');if(!list||!RM)return;
         r.card.length?h('button',{class:'btn sm',type:'button',disabled:off,onclick:e=>{e.target.disabled=true;sendReminders([r.email],'card','a card reminder')}},'Card reminder'):null)))}):[h('li',{class:'muted small',text:rows.length?'Everyone is RSVP\'d and has a finished card.':'Nobody on the member list yet.'})]));
 }
 {const cb=document.getElementById('rmOnlyGaps');if(cb)cb.addEventListener('change',renderReminders)}
+
+// ---------- Automatic call reminders ----------
+let CR=null,crAt=0,crBusy=false;
+async function loadCallReminders(force){if(!isHost)return;if(!force&&(crBusy||Date.now()-crAt<20000))return;crBusy=true;crAt=Date.now();try{const r=await fetch('/api/call-reminders',{credentials:'same-origin'});if(r.ok){CR=await r.json();renderCallReminders()}}catch(e){}finally{crBusy=false}}
+const CR_STATUS={scheduled:['pill','Scheduled'],sending:['pill amber','Sending'],sent:['pill ok','Sent'],held:['pill no','On hold: add the Zoom link'],needs_zoom:['pill amber','Needs the Zoom link'],missed:['pill','Skipped, its time had passed'],off:['pill','Off']};
+async function crSettings(body,msg){try{await apiPost('/api/call-reminders/settings',body);toast(msg);await loadCallReminders(true)}catch(e){toast('That didn\'t save. Try again.')}}
+async function crSend(date,stage,opts,label){
+  if(!opts.test&&!confirm(label))return;
+  try{const r=await apiPost('/api/call-reminders/send',{date,stage,...opts});toast(opts.test?'Test sent to your inbox':(r.sent?'Sent to '+r.sent+(r.sent===1?' person':' people'):'Nobody new to send to'));await loadCallReminders(true)}
+  catch(e){toast(e.code==='no_zoom'?'Add the Zoom link to this call first':e.code==='mail_not_configured'?'Email isn\'t connected':'That didn\'t send. Try again.')}}
+function renderCallReminders(){const box=$('crCalls');if(!box||!CR)return;
+  const off=CR.off||{},names={locked:'Topic locked',daybefore:'Day before',hour:'One hour before'};
+  $('crToggles').replaceChildren(...Object.keys(names).map(k=>h('label',{class:'small',style:'display:inline-flex;align-items:center;gap:6px;margin:0'},h('input',{type:'checkbox',style:'width:auto;margin:0',checked:!off[k],onchange:e=>crSettings({off:{[k]:!e.target.checked}},names[k]+(e.target.checked?' reminders on':' reminders off'))}),' '+names[k])));
+  if(!CR.calls.length){box.replaceChildren(h('p',{class:'muted small',text:'No upcoming calls.'}));return}
+  box.replaceChildren(...CR.calls.map(c=>h('div',{style:'border-top:1px solid rgba(255,255,255,.08);padding-top:14px;margin-top:14px'},
+    h('div',{class:'row between',style:'align-items:flex-start;gap:10px;flex-wrap:wrap'},
+      h('div',null,h('div',{style:'font-weight:600',text:fmtDate(c.date)+', '+fmtTime(c.start||'16:00')}),
+        h('div',{class:'by',text:(c.topic?(c.topicLocked?'Topic: ':'Leading the vote: ')+c.topic:'No topic yet')+' · '+c.going+' yes'+(c.maybe?' · '+c.maybe+' maybe':'')}),
+        c.zoom?h('div',{class:'by'},'Zoom: ',h('a',{href:c.zoom,target:'_blank',rel:'noopener',text:c.zoom.replace(/\?.*$/,'')})):h('div',{class:'by',style:'color:#E39B37',text:'No Zoom link yet. Add it under Calls & notes, and the Zoom reminders will go out on time.'})),
+      h('label',{class:'small',style:'display:inline-flex;align-items:center;gap:6px;margin:0'},h('input',{type:'checkbox',style:'width:auto;margin:0',checked:c.paused,onchange:e=>crSettings({date:c.date,paused:e.target.checked},e.target.checked?'Reminders paused for this call':'Reminders back on for this call')}),' Pause this call')),
+    h('ul',{class:'list',style:'margin-top:8px'},...c.stages.map(s=>{const st=CR_STATUS[s.status]||CR_STATUS.scheduled;const noZoom=s.key!=='locked'&&!c.zoom;
+      return h('li',null,h('div',{class:'rm-row'},
+        h('div',null,h('div',{text:s.label}),h('div',{class:'by',text:s.dueText+' · '+s.audienceLabel+' ('+s.audience+')'+(s.sent?' · sent to '+s.sent:'')})),
+        h('div',{class:'rm-pills'},h('span',{class:st[0],text:st[1]})),
+        h('div',{class:'rm-act'},
+          h('button',{class:'btn sm',type:'button',onclick:()=>window.open('/api/call-reminders/preview?date='+c.date+'&stage='+s.key,'_blank')},'Preview'),
+          h('button',{class:'btn sm',type:'button',disabled:CR.mail===false||noZoom,onclick:()=>crSend(c.date,s.key,{test:true})},'Test to me'),
+          h('button',{class:'btn sm pour',type:'button',disabled:CR.mail===false||noZoom||!s.audience||s.sent>=s.audience,onclick:()=>crSend(c.date,s.key,{},'Send the "'+s.label+'" reminder now to '+(s.audience-s.sent)+' people who haven\'t had it?')},'Send now'))))})))));
+}
 let bbTab='run';try{bbTab=localStorage.getItem('gas_bb')||'run'}catch(e){}
 function showBb(t){if(!document.querySelector('[data-bbp="'+t+'"]'))t='run';bbTab=t;try{localStorage.setItem('gas_bb',t)}catch(e){}
   document.querySelectorAll('[data-bb]').forEach(b=>b.setAttribute('aria-selected',String(b.dataset.bb===t)));
-  document.querySelectorAll('[data-bbp]').forEach(p=>p.hidden=p.dataset.bbp!==t);if(t==='remind')loadReminders(true)}
+  document.querySelectorAll('[data-bbp]').forEach(p=>p.hidden=p.dataset.bbp!==t);if(t==='remind'){loadReminders(true);loadCallReminders(true)}}
 document.querySelectorAll('[data-bb]').forEach(b=>b.addEventListener('click',()=>showBb(b.dataset.bb)));
 showBb(bbTab);
 function fmtDay(iso){if(!iso)return '';return new Date(iso).toLocaleDateString('en-CA',{month:'short',day:'numeric',timeZone:TZ})}

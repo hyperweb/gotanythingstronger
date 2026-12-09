@@ -131,7 +131,7 @@ ${paras.map(p).join("")}${btn}${after.map(p).join("")}
 </td></tr>
 <tr><td style="padding:6px 26px 24px;font-size:13px;color:#8a7d70;line-height:1.5">${small ? esc(small) + "<br><br>" : ""}Your clients get the polished version. This room gets the real one.<br><a href="${SITE_URL}" style="color:#8a7d70">${SITE_URL.replace(/^https?:\/\//, "")}</a>${footer ? "<br><br>" + footer : ""}</td></tr>
 </table></td></tr></table></body></html>`;
-  const strip = t => String(t).replace(/<br\s*\/?>/g, "\n").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
+  const strip = t => String(t).replace(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g, (m, u, l) => u === l ? u : `${l} (${u})`).replace(/<br\s*\/?>/g, "\n").replace(/<[^>]+>/g, "").replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&quot;/g, '"').replace(/&#39;/g, "'");
   const text = [heading, ...paras.map(strip), button ? `${button.label}: ${button.url}` : "", ...after.map(strip), small || "", SITE_URL, footer ? strip(footer.replace(/<a href="([^"]+)"[^>]*>([^<]+)<\/a>/g, "$2: $1")) : ""].filter(Boolean).join("\n\n");
   return { html, text };
 }
@@ -646,6 +646,258 @@ api.post("/notes/send", async (req, res) => {
   }
   await store.set("notes", sid, { ...n, emailedAt: new Date().toISOString(), emailedTo: sent });
   res.json({ ok: true, sent, attendees: Object.keys(att.present || {}).length });
+});
+
+// ---------- Automatic call reminders ----------
+// Three emails per call, sent by the server on its own (checked every 5 minutes):
+//   locked:    3 days before, 9:00 am Eastern. The vote has closed: here's the topic. To every member except "can't make it".
+//   daybefore: the day before, 10:00 am Eastern. Zoom link, topic, nudge to vote on next month. To everyone RSVP'd yes or maybe.
+//   hour:      one hour before the start. Zoom link. To everyone RSVP'd yes or maybe.
+// Each person gets each email once per call (people who RSVP late still get the ones whose window is open).
+// The Zoom emails wait until the call has a Zoom link, and the host gets one alert if it's missing.
+// The host can switch a stage off for every call, pause one call, preview, send a test or send now from the Back bar.
+const TZ = "America/Toronto";
+function tzOffsetMin(dt) {
+  const p = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: TZ, hourCycle: "h23", year: "numeric", month: "2-digit", day: "2-digit", hour: "2-digit", minute: "2-digit" }).formatToParts(dt).map(x => [x.type, x.value]));
+  return Math.round((Date.UTC(+p.year, +p.month - 1, +p.day, +p.hour % 24, +p.minute) - Math.floor(dt.getTime() / 60000) * 60000) / 60000);
+}
+function etDate(dateISO, hm) { // Eastern wall time -> Date
+  const [y, m, d] = dateISO.split("-").map(Number), [H, M] = String(hm || "00:00").split(":").map(Number);
+  const guess = Date.UTC(y, m - 1, d, H, M || 0);
+  let t = guess - tzOffsetMin(new Date(guess)) * 60000;
+  const off2 = tzOffsetMin(new Date(t)); t = guess - off2 * 60000;
+  return new Date(t);
+}
+const addDaysISO = (iso, n) => { const [y, m, d] = iso.split("-").map(Number); return new Date(Date.UTC(y, m - 1, d + n, 12)).toISOString().slice(0, 10); };
+const fmtWhen = dt => dt.toLocaleString("en-CA", { timeZone: TZ, weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }).replace(/\./g, "");
+const fmtDay = iso => new Date(iso + "T12:00:00Z").toLocaleDateString("en-CA", { timeZone: "UTC", weekday: "long", month: "long", day: "numeric" });
+const fmtShortDay = iso => new Date(iso + "T12:00:00Z").toLocaleDateString("en-CA", { timeZone: "UTC", weekday: "short", month: "short", day: "numeric" }).replace(/\./g, "");
+const fmtClock = hm => { const [h, m] = String(hm).split(":").map(Number); return (h % 12 || 12) + ":" + String(m || 0).padStart(2, "0") + " " + (h >= 12 ? "pm" : "am"); };
+
+const STAGES = [
+  { key: "locked", label: "Topic locked", desc: "3 days before, 9:00 am", audience: "members", needsZoom: false,
+    due: c => etDate(addDaysISO(c.date, -3), "09:00"), graceH: 12 },
+  { key: "daybefore", label: "Day before", desc: "Day before, 10:00 am", audience: "going", needsZoom: true,
+    due: c => etDate(addDaysISO(c.date, -1), "10:00"), graceH: 14 },
+  { key: "hour", label: "One hour before", desc: "1 hour before the start", audience: "going", needsZoom: true,
+    due: c => new Date(etDate(c.date, c.start || "16:00").getTime() - 3600e3), graceH: 1 }
+];
+const stageEnd = (s, c) => { const start = etDate(c.date, c.start || "16:00"); const e = new Date(s.due(c).getTime() + s.graceH * 3600e3); return e < start ? e : start; };
+const crId = (sid, key) => `${sid}~${key}`;
+
+async function rankedTopics() {
+  const counts = {};
+  for (const r of await store.list("votes")) for (const t of (r.data?.topics || [])) counts[t] = (counts[t] || 0) + 1;
+  return (await store.list("topics")).map(r => ({ id: r.id, ...r.data, votes: counts[r.id] || 0 }))
+    .filter(t => t.status !== "explored" && t.title).sort((a, b) => b.votes - a.votes || String(a.createdAt || "").localeCompare(String(b.createdAt || "")));
+}
+async function upcomingCalls(n = 2) {
+  const calls = await scheduleAhead(n + 1);
+  const saved = await store.list("sessions");
+  const now = Date.now();
+  return calls.filter(c => etDate(c.date, c.end || "17:30").getTime() > now).slice(0, n).map(c => {
+    const s = saved.find(r => r.data?.date === c.date);
+    return { ...c, sid: s ? s.id : "call-" + c.date, topic: c.theme || c.likely || "", zoom: /^https:\/\//.test(c.zoom || "") ? c.zoom : "" };
+  });
+}
+// Everyone on the member list (plus hosts) with name and RSVP for a call
+async function audienceFor(call) {
+  const people = new Map();
+  for (const e of HOSTS) people.set(uidFor(e), { email: e });
+  for (const r of await store.list("allowed")) if (validEmail(r.id)) people.set(uidFor(r.id), { email: r.id, name: r.data?.name || "" });
+  const rsvps = new Map((await store.list("rsvps")).map(r => [r.id, r.data?.map?.[call.sid] || null]));
+  const members = new Map((await store.list("members")).map(r => [r.id, r.data || {}]));
+  return [...people].map(([uid, p]) => ({ uid, email: p.email, name: members.get(uid)?.name || p.name || "", rsvp: rsvps.get(uid) || null }));
+}
+const audienceOf = (stage, all) => all.filter(p => stage.audience === "going" ? (p.rsvp === "yes" || p.rsvp === "maybe") : p.rsvp !== "no");
+
+async function nextMonthLine(call) {
+  const ranked = (await rankedTopics()).filter(t => t.title !== call.topic);
+  const later = (await upcomingCalls(3)).find(c => c.date > call.date);
+  if (!ranked.length) return "";
+  const when = later ? fmtShortDay(later.date) : "next month";
+  const [a, b] = ranked;
+  if (b && a.votes === b.votes) return `<strong>${esc(when)} is still up for grabs.</strong> "${esc(a.title)}" and "${esc(b.title)}" are tied. Vote on what you want to talk about next, or add your own topic.`;
+  return `<strong>${esc(when)} is still up for grabs.</strong> "${esc(a.title)}" is leading${b ? `, with "${esc(b.title)}" right behind it` : ""}. Vote on what you want to talk about next, or add your own topic.`;
+}
+async function signInLink(email, to) {
+  const t = crypto.randomBytes(32).toString("base64url");
+  await store.putToken(sha(t), email, INVITE_DAYS * 24 * 60);
+  return `${SITE_URL}/api/auth/verify?t=${t}&to=${to}`;
+}
+// Builds one reminder. withLinks=false for previews (no sign-in tokens created).
+async function buildCallReminder(stage, call, person, withLinks = true) {
+  const first = (person.name || "").split(/\s+/)[0];
+  const when = `${fmtDay(call.date)}, ${fmtClock(call.start || "16:00")} to ${fmtClock(call.end || "17:30")} Eastern`;
+  const topic = call.topic ? `"${esc(call.topic)}"` : "the topic the members vote in";
+  const rsvpLink = withLinks ? await signInLink(person.email, "tonight") : SITE_URL + "/#tonight";
+  const change = `Can't make it anymore? <a href="${rsvpLink}" style="color:#8a6a3a">Update your RSVP</a> so we know how many stools to pull up.`;
+  if (stage.key === "locked") {
+    const going = person.rsvp === "yes" || person.rsvp === "maybe";
+    return {
+      subject: `The vote's in: ${call.topic || "next call's topic"}`,
+      body: {
+        heading: first ? `${first}, the topic is locked.` : "The topic is locked.",
+        paras: [
+          `The vote has closed for Got Anything Stronger? on <strong>${esc(when)}</strong>.`,
+          `<strong>The topic, voted in by the group:</strong> ${topic}.${call.topic ? " Bring a real example if you have one." : ""}`,
+          going ? "You're on the list. The Zoom link comes the day before." : "You haven't RSVP'd yet. One tap so we know you're coming, and you'll get the Zoom link the day before."
+        ],
+        button: going ? null : { label: "I'm in", url: rsvpLink },
+        after: going ? [change] : [],
+        small: going ? "" : "The button signs you straight in. It works once and lasts 7 days."
+      }
+    };
+  }
+  if (stage.key === "daybefore") {
+    const next = await nextMonthLine(call);
+    return {
+      subject: `Tomorrow at ${fmtClock(call.start || "16:00").replace(":00", "")}: ${call.topic || "Got Anything Stronger?"}`,
+      body: {
+        heading: first ? `See you tomorrow, ${first}.` : "See you tomorrow.",
+        paras: [
+          `Quick reminder that Got Anything Stronger? is on tomorrow, <strong>${esc(when)}</strong>, on Zoom.`,
+          `<strong>This month's topic, voted in by the group:</strong> ${topic}.${call.topic ? " Bring a real example if you have one." : ""}`
+        ],
+        button: { label: "Join on Zoom", url: call.zoom },
+        after: [
+          `Or copy this link: <a href="${esc(call.zoom)}" style="color:#8a6a3a;word-break:break-all">${esc(call.zoom)}</a>`,
+          next ? next + ` <a href="${SITE_URL}/#tap" style="color:#8a6a3a">Vote on the topics</a>` : "",
+          "Coffee, tea or something stronger. See you there.",
+          change
+        ].filter(Boolean)
+      }
+    };
+  }
+  return { // hour
+    subject: `We start at ${fmtClock(call.start || "16:00")}: Got Anything Stronger?`,
+    body: {
+      heading: first ? `${first}, we start in an hour.` : "We start in an hour.",
+      paras: [`Got Anything Stronger? starts at <strong>${fmtClock(call.start || "16:00")} Eastern</strong>${call.topic ? `. Today's topic: ${topic}` : ""}.`],
+      button: { label: "Join on Zoom", url: call.zoom },
+      after: [`Or copy this link: <a href="${esc(call.zoom)}" style="color:#8a6a3a;word-break:break-all">${esc(call.zoom)}</a>`, change]
+    }
+  };
+}
+async function crSettings() { return (await store.get("callReminders", "settings")) || { off: {} }; }
+
+// Sends one stage of one call to everyone in its audience who hasn't had it yet. Returns {sent, failed}.
+async function sendStage(stage, call, { resend = false, only = null } = {}) {
+  const id = crId(call.sid, stage.key);
+  const rec = (await store.get("callReminders", id)) || { sentTo: {} };
+  const all = await audienceFor(call);
+  let list = audienceOf(stage, all);
+  if (only) list = list.filter(p => only.includes(p.email));
+  if (!resend) list = list.filter(p => !rec.sentTo?.[p.email]);
+  let sent = 0, failed = 0;
+  for (const p of list) {
+    try {
+      const { subject, body } = await buildCallReminder(stage, call, p);
+      if (!mailer) { console.log(`[call reminder not sent, mail off] ${stage.key} ${call.date} to ${p.email}`); failed++; continue; }
+      await sendMail(p.email, subject, body, { replyTo: HOSTS[0], throwOnFail: true });
+      rec.sentTo = { ...(rec.sentTo || {}), [p.email]: new Date().toISOString() };
+      sent++;
+      await store.set("callReminders", id, { ...rec, lastAt: new Date().toISOString(), firstAt: rec.firstAt || new Date().toISOString(), held: null });
+    } catch (e) { failed++; console.warn("Call reminder failed", stage.key, p.email, e.message); }
+    await sleep(600);
+  }
+  if (!list.length && !rec.firstAt) await store.set("callReminders", id, { ...rec, checkedAt: new Date().toISOString() });
+  return { sent, failed, audience: audienceOf(stage, all).length };
+}
+
+let crRunning = false;
+async function runCallReminders() {
+  if (crRunning) return; crRunning = true;
+  try {
+    const settings = await crSettings(), now = Date.now();
+    for (const call of await upcomingCalls(2)) {
+      if (call.remindersOff) continue;
+      for (const stage of STAGES) {
+        if (settings.off?.[stage.key]) continue;
+        const due = stage.due(call).getTime(), end = stageEnd(stage, call).getTime();
+        if (now < due || now >= end) continue;
+        if (stage.needsZoom && !call.zoom) {
+          const id = crId(call.sid, stage.key), rec = (await store.get("callReminders", id)) || { sentTo: {} };
+          if (!rec.heldAlertAt) {
+            await store.set("callReminders", id, { ...rec, held: "no_zoom", heldAlertAt: new Date().toISOString() });
+            await sendMail(ALERT_EMAILS, `Reminder on hold: add the Zoom link for ${fmtShortDay(call.date)}`, {
+              heading: "A reminder is waiting on the Zoom link.",
+              paras: [`The "${esc(stage.label)}" reminder for the ${esc(fmtDay(call.date))} call is due, but the call has no Zoom link yet. It will go out automatically as soon as you add one in the Back bar, under Calls &amp; notes.`],
+              button: { label: "Add the Zoom link", url: SITE_URL + "/#back-bar" }
+            });
+          }
+          continue;
+        }
+        const r = await sendStage(stage, call);
+        if (r.sent) console.log(`Call reminder ${stage.key} for ${call.date}: sent ${r.sent}${r.failed ? ", failed " + r.failed : ""}`);
+      }
+    }
+  } catch (e) { console.warn("Call reminder run failed", e.message); }
+  finally { crRunning = false; }
+}
+if (process.env.CALL_REMINDERS !== "off") { setTimeout(runCallReminders, Number(process.env.CR_FIRST_MS||30000)); setInterval(runCallReminders, 5 * 60000); }
+
+async function findCall(date) { return (await upcomingCalls(3)).find(c => c.date === date) || null; }
+api.get("/call-reminders", async (req, res) => {
+  const u = await who(req); if (!u.host) return res.status(403).json({ error: "not_granted" });
+  const settings = await crSettings(), now = Date.now(), out = [];
+  for (const call of await upcomingCalls(2)) {
+    const all = await audienceFor(call);
+    const stages = [];
+    for (const s of STAGES) {
+      const rec = (await store.get("callReminders", crId(call.sid, s.key))) || {};
+      const aud = audienceOf(s, all), sentN = aud.filter(p => rec.sentTo?.[p.email]).length;
+      const due = s.due(call), end = stageEnd(s, call);
+      let status = "scheduled";
+      if (settings.off?.[s.key] || call.remindersOff) status = "off";
+      else if (sentN && sentN >= aud.length) status = "sent";
+      else if (sentN) status = now >= end.getTime() ? "sent" : "sending";
+      else if (now >= end.getTime()) status = "missed";
+      else if (now >= due.getTime() && s.needsZoom && !call.zoom) status = "held";
+      else if (now >= due.getTime()) status = "sending";
+      else if (s.needsZoom && !call.zoom) status = "needs_zoom";
+      stages.push({ key: s.key, label: s.label, desc: s.desc, due: due.toISOString(), dueText: fmtWhen(due), audience: aud.length, sent: sentN, lastAt: rec.lastAt || null, status, audienceLabel: s.audience === "going" ? "RSVP'd yes or maybe" : "All members except can't make it" });
+    }
+    out.push({ date: call.date, sid: call.sid, start: call.start, end: call.end, topic: call.topic, topicLocked: !!call.theme || now >= etDate(addDaysISO(call.date, -3), "00:00").getTime(), zoom: call.zoom, paused: !!call.remindersOff,
+      going: all.filter(p => p.rsvp === "yes").length, maybe: all.filter(p => p.rsvp === "maybe").length, stages });
+  }
+  res.json({ mail: !!mailer, off: settings.off || {}, calls: out });
+});
+api.get("/call-reminders/preview", async (req, res) => {
+  const u = await who(req); if (!u.host) return res.status(403).end();
+  const call = await findCall(String(req.query.date || "")), stage = STAGES.find(s => s.key === req.query.stage);
+  if (!call || !stage) return res.status(404).send("Not found");
+  const me = (await store.get("members", u.uid)) || {};
+  const { subject, body } = await buildCallReminder(stage, { ...call, zoom: call.zoom || "https://zoom.us/j/your-link-goes-here" }, { email: u.email, name: me.name || HOST_NAME, rsvp: "yes" }, false);
+  const { html } = renderEmail(body);
+  res.setHeader("Content-Type", "text/html; charset=utf-8");
+  res.send(html.replace("<body", `<body data-subject="${esc(subject)}"`).replace(/(<table role="presentation" width="100%")/, `<div style="font:14px -apple-system,Segoe UI,Helvetica,Arial,sans-serif;background:#1A0F06;color:#F3E9DC;padding:12px 18px"><b>Subject:</b> ${esc(subject)}</div>$1`));
+});
+api.post("/call-reminders/send", async (req, res) => {
+  const u = await who(req); if (!u.host) return res.status(403).json({ error: "not_granted" });
+  if (!mailer) return res.status(409).json({ error: "mail_not_configured" });
+  const call = await findCall(String(req.body?.date || "")), stage = STAGES.find(s => s.key === req.body?.stage);
+  if (!call || !stage) return res.status(404).json({ error: "not_found" });
+  if (stage.needsZoom && !call.zoom) return res.status(409).json({ error: "no_zoom" });
+  if (req.body?.test) {
+    const me = (await store.get("members", u.uid)) || {};
+    const { subject, body } = await buildCallReminder(stage, call, { email: u.email, name: me.name || "", rsvp: "yes" });
+    await sendMail(u.email, "[Test] " + subject, body, { throwOnFail: true }).catch(() => null);
+    return res.json({ ok: true, sent: 1, test: true });
+  }
+  const r = await sendStage(stage, call, { resend: !!req.body?.resend });
+  res.json({ ok: true, ...r });
+});
+api.post("/call-reminders/settings", async (req, res) => {
+  const u = await who(req); if (!u.host) return res.status(403).json({ error: "not_granted" });
+  const s = await crSettings(), off = { ...(s.off || {}) };
+  for (const st of STAGES) if (typeof req.body?.off?.[st.key] === "boolean") off[st.key] = req.body.off[st.key];
+  await store.set("callReminders", "settings", { ...s, off });
+  if (typeof req.body?.paused === "boolean" && /^\d{4}-\d{2}-\d{2}$/.test(req.body?.date || "")) {
+    const call = await findCall(req.body.date);
+    if (call) { const prev = (await store.get("sessions", call.sid)) || { date: call.date, start: call.start || "16:00", end: call.end || "17:30" }; await store.set("sessions", call.sid, { ...prev, remindersOff: req.body.paused }); }
+  }
+  res.json({ ok: true });
 });
 
 app.use("/api", api);
