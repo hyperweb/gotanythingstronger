@@ -1,0 +1,15 @@
+node_modules/
+.DS_Store
+.env
+.env
+.env.*
+node_modules/
+*.log
+.DS_Store
+.env
+.env.*
+node_modules/
+*.log
+.DS_Store
+public/*.zip
+public/index.OLD

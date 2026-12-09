@@ -1,0 +1,60 @@
+# DigitalOcean App Platform spec for gotanythingstronger.ca
+# Create the app from this repo (App Platform detects .do/app.yaml), or: doctl apps create --spec .do/app.yaml
+name: gotanythingstronger
+region: tor
+services:
+  - name: web
+    github:
+      repo: hyperweb/gotanythingstronger   # change to the real repo
+      branch: main
+      deploy_on_push: true
+    source_dir: /
+    environment_slug: node-js
+    build_command: cd server && npm install --omit=dev
+    run_command: node server/index.js
+    http_port: 8080
+    instance_count: 1
+    instance_size_slug: apps-s-1vcpu-0.5gb
+    health_check:
+      http_path: /api/health
+    routes:
+      - path: /
+    envs:
+      - key: SERVE_STATIC
+        value: public
+      - key: SITE_URL
+        value: https://gotanythingstronger.ca
+      - key: HOST_EMAILS
+        value: carl@hyperweb.ca
+      - key: DATABASE_URL
+        scope: RUN_TIME
+        value: ${db.DATABASE_URL}
+      - key: DATABASE_CA
+        scope: RUN_TIME
+        value: ${db.CA_CERT}
+      # Pick ONE way to send sign-in emails (see README):
+      - key: GHL_LOGIN_WEBHOOK
+        scope: RUN_TIME
+        type: SECRET
+        value: ""
+      - key: SMTP_URL
+        scope: RUN_TIME
+        type: SECRET
+        value: ""
+      - key: MAIL_FROM
+        value: "Got Anything Stronger? <hello@gotanythingstronger.ca>"
+      - key: GHL_SEAT_WEBHOOK
+        scope: RUN_TIME
+        type: SECRET
+        value: ""
+databases:
+  - name: db
+    engine: PG
+    production: false
+domains:
+  - domain: gotanythingstronger.ca
+    type: PRIMARY
+    zone: gotanythingstronger.ca
+  - domain: www.gotanythingstronger.ca
+    type: ALIAS
+    zone: gotanythingstronger.ca
