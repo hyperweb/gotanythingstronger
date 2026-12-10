@@ -3,6 +3,10 @@
 // Without DATABASE_URL it falls back to an in-memory store (local testing only).
 import express from "express";
 import crypto from "node:crypto";
+import { execFile } from "node:child_process";
+import { mkdtemp, writeFile, readdir, readFile, rm } from "node:fs/promises";
+import os from "node:os";
+import path from "node:path";
 import pg from "pg";
 import nodemailer from "nodemailer";
 
@@ -406,6 +410,7 @@ api.post("/doc", async (req, res) => { // body: {path, op: set|update|delete|add
   if (op === "update" && prev == null) return res.status(404).json({ error: "not_found" });
   const next = op === "update" ? { ...prev, ...data } : data;
   if (typeof next !== "object" || next === null || Array.isArray(next)) return res.status(400).json({ error: "bad_body" });
+  if (p.col === "sessions" && prev?.deck && !("deck" in next)) next.deck = prev.deck; // the deck is only changed by /api/deck
   if (!canWrite(u, p.col, p.id, next, prev, prev == null ? "create" : "update")) return res.status(403).json({ error: "not_granted" });
   if (p.col === "votes" && p.id.startsWith("v_")) { // slow down vote stuffing from one connection
     if (limited(req, "vote", 120, 60 * 60000)) return res.status(429).json({ error: "rate_limited" });
@@ -687,6 +692,60 @@ api.get("/photo/:id", async (req, res) => {
   const u = await who(req); if (!u.member) return res.status(403).end();
   const id = String(req.params.id || ""); if (!ID.test(id)) return res.status(400).end();
   const p = await store.get("photos", id); if (!p?.b64) return res.status(404).end();
+  res.setHeader("Content-Type", "image/jpeg"); res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
+  res.send(Buffer.from(p.b64, "base64"));
+});
+
+// ---------- Spotlight decks ----------
+// A host uploads a .pptx (or .pdf) for a call. LibreOffice turns it into a PDF, pdftoppm turns each page
+// into a 1920-wide JPEG, and the slides are stored in the database. The screen shows them during the Spotlight.
+// sessions/<id>.deck = {name, count, v, at}. Slides: deckSlides/<id>~<n> = {b64}.
+const run = (cmd, args, ms) => new Promise((ok, no) => execFile(cmd, args, { timeout: ms, maxBuffer: 8e6 }, (e, out, err) => e ? no(new Error((err || e.message).toString().slice(0, 300))) : ok(out)));
+let deckBusy = false;
+api.post("/deck/:sid", express.raw({ type: () => true, limit: "80mb" }), async (req, res) => {
+  const u = await who(req); if (!u.host) return res.status(403).json({ error: "not_granted" });
+  const sid = String(req.params.sid || ""); if (!ID.test(sid)) return res.status(400).json({ error: "bad_sid" });
+  const buf = req.body; if (!Buffer.isBuffer(buf) || buf.length < 100) return res.status(400).json({ error: "no_file" });
+  const isPdf = buf.subarray(0, 4).toString() === "%PDF", isZip = buf[0] === 0x50 && buf[1] === 0x4b, isOle = buf[0] === 0xd0 && buf[1] === 0xcf;
+  if (!isPdf && !isZip && !isOle) return res.status(400).json({ error: "not_a_deck" });
+  if (deckBusy) return res.status(429).json({ error: "busy" });
+  deckBusy = true;
+  const dir = await mkdtemp(path.join(os.tmpdir(), "gasdeck-"));
+  try {
+    let pdf = path.join(dir, "deck.pdf");
+    if (isPdf) await writeFile(pdf, buf);
+    else {
+      const src = path.join(dir, "deck." + (isZip ? "pptx" : "ppt")); await writeFile(src, buf);
+      await run("soffice", ["--headless", "-env:UserInstallation=file://" + dir + "/lo", "--convert-to", "pdf", "--outdir", dir, src], 180000);
+    }
+    await run("pdftoppm", ["-jpeg", "-jpegopt", "quality=82", "-scale-to-x", "1920", "-scale-to-y", "-1", "-l", "80", pdf, path.join(dir, "s")], 180000);
+    const files = (await readdir(dir)).filter(f => /^s-\d+\.jpg$/.test(f)).sort((a, b) => parseInt(a.slice(2)) - parseInt(b.slice(2)));
+    if (!files.length) throw new Error("no slides came out of the file");
+    const prev = (await store.get("sessions", sid)) || {};
+    for (let i = 0; i < files.length; i++) await store.set("deckSlides", sid + "~" + (i + 1), { b64: (await readFile(path.join(dir, files[i]))).toString("base64") });
+    for (let i = files.length + 1; i <= (prev.deck?.count || 0); i++) await store.del("deckSlides", sid + "~" + i);
+    const name = String(req.query.name || "Deck").slice(0, 120);
+    const deck = { name, count: files.length, v: Date.now().toString(36), at: new Date().toISOString() };
+    await store.set("sessions", sid, { ...prev, deck });
+    res.json({ ok: true, deck });
+  } catch (e) {
+    console.warn("Deck conversion failed", e.message);
+    res.status(500).json({ error: "convert_failed", detail: /ENOENT/.test(e.message) ? "The converter isn't installed on the server." : e.message.slice(0, 200) });
+  } finally { deckBusy = false; rm(dir, { recursive: true, force: true }).catch(() => {}); }
+});
+api.delete("/deck/:sid", async (req, res) => {
+  const u = await who(req); if (!u.host) return res.status(403).json({ error: "not_granted" });
+  const sid = String(req.params.sid || ""); if (!ID.test(sid)) return res.status(400).json({ error: "bad_sid" });
+  const prev = (await store.get("sessions", sid)) || {};
+  for (let i = 1; i <= (prev.deck?.count || 0); i++) await store.del("deckSlides", sid + "~" + i);
+  const { deck, ...rest } = prev; await store.set("sessions", sid, rest);
+  res.json({ ok: true });
+});
+api.get("/deck/:sid/:n", async (req, res) => {
+  const u = await who(req); if (!u.member && !u.host) return res.status(403).end();
+  const sid = String(req.params.sid || ""), n = parseInt(req.params.n, 10);
+  if (!ID.test(sid) || !(n >= 1 && n <= 200)) return res.status(400).end();
+  const p = await store.get("deckSlides", sid + "~" + n); if (!p?.b64) return res.status(404).end();
   res.setHeader("Content-Type", "image/jpeg"); res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
   res.send(Buffer.from(p.b64, "base64"));
 });
