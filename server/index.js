@@ -106,7 +106,8 @@ function canWrite(u, col, id, next, prev, op) {
       return mine && (op === "delete" || (Array.isArray(next?.topics) && next.topics.length <= 50 && next.topics.every(t => typeof t === "string" && t.length <= 60)));
     }
     case "members": return op === "delete" ? u.host : own;
-    case "rsvps": case "bookings": case "nominations": return own;
+    case "bookings": return own || u.host; // hosts can take a booking off a call
+    case "rsvps": case "nominations": return own;
     case "requests": case "replies":
       if (op === "create") return u.member && next?.byId === u.uid;
       return u.host || (u.member && prev?.byId === u.uid);

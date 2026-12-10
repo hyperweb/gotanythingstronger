@@ -1052,6 +1052,7 @@ body.q-drag,body.q-drag *{cursor:grabbing!important;user-select:none}
             <label>What you'll bring<input id="bk-title" maxlength="120" placeholder="e.g. My client-onboarding checklist"></label>
             <div class="row"><button class="btn pour" type="submit">Book it</button><span class="muted small" id="bkNote"></span></div>
           </form>
+          <div id="myBookings" style="margin-top:12px"></div>
         </div>
       </div>
     </div>
@@ -1205,7 +1206,9 @@ body.q-drag,body.q-drag *{cursor:grabbing!important;user-select:none}
         <h2>Calls</h2>
         <form id="sessForm" class="f2">
           <label>Date<input id="s-date" type="date" required></label>
-          <label>Spotlight<select id="s-spot"><option value="">Decided by bookings</option><option value="give">This Round's On Me</option><option value="hotseat">Straight Up</option><option value="cheers">Cheers</option><option value="pourout">Pour One Out</option></select></label>
+          <label>Spotlight<select id="s-spot"><option value="">Decided by bookings</option><option value="give">This Round's On Me</option><option value="hotseat">Straight Up</option><option value="cheers">Cheers</option><option value="pourout">Pour One Out</option><option value="house">On the House (host's pick)</option></select></label>
+          <label class="full">Spotlight focus (optional, shows on the run of show and the screen)<input id="s-spot-title" maxlength="120" placeholder="e.g. What AI changed in my agency this year"></label>
+          <div class="full" id="s-booking"></div>
           <label>Start (Eastern)<input id="s-start" type="time" value="16:00" required></label>
           <label>End (Eastern)<input id="s-end" type="time" value="17:30" required></label>
           <label class="full">Theme (leave blank to use the top-voted topic)<input id="s-theme" maxlength="140"></label>
@@ -1392,7 +1395,7 @@ If you're in, request your seat here and I'll confirm it personally: gotanything
 (function(){
 {const rc=Element.prototype.replaceChildren;Element.prototype.replaceChildren=function(...k){return rc.apply(this,k.flat(Infinity).filter(x=>x!=null&&x!==false&&x!==0&&x!==''))}}
 const DISC=["Web and development","Digital and performance marketing","PR and communications","Branding and design","Photo and video","Social media","Something else"];
-const SPOT={give:"This Round's On Me",hotseat:"Straight Up",cheers:"Cheers",pourout:"Pour One Out"};
+const SPOT={give:"This Round's On Me",hotseat:"Straight Up",cheers:"Cheers",pourout:"Pour One Out",house:"On the House"};
 const SEGS=[["Pull up a stool",8],["Spotlight",20],["The main pour",52],["Last call",10]];
 const $=id=>document.getElementById(id);
 const S={members:{},votes:{},topics:{},rsvps:{},bookings:{},sessions:{},notes:{},requests:{},replies:{},nomDocs:{},nomStatus:{},seatReqs:{},seatStatus:{},allowed:{},asks:{},outreach:{},attendance:{},runNotes:{},people:{},topicPrep:{}};
@@ -1473,7 +1476,7 @@ function themeFor(s){if(!s)return '';if(s.theme)return s.theme;const up=upcoming
 function rsvpOf(id,sid){return ((S.rsvps[id]||{}).map||{})[sid]}
 function yesFor(sid){return Object.keys(S.rsvps).filter(id=>rsvpOf(id,sid)==='yes')}
 function bookingsFor(sid){const out=[];for(const [id,b] of Object.entries(S.bookings)){const x=(b.map||{})[sid];if(x)out.push({id,...x})}return out}
-function spotlightFor(s){if(!s)return null;if(s.spotlight)return {type:s.spotlight};const b=bookingsFor(s.id);const g=b.find(x=>x.type==='give')||b[0];return g?{type:g.type,by:g.id,title:g.title}:null}
+function spotlightFor(s){if(!s)return null;if(s.spotlight)return {type:s.spotlight,title:s.spotTitle||''};const b=bookingsFor(s.id);const g=b.find(x=>x.type==='give')||b[0];return g?{type:g.type,by:g.id,title:g.title}:null}
 
 // Writes
 let voterId=null,isMember=false,authApi=null,cfg={};
@@ -1590,12 +1593,16 @@ function renderInner(){try{renderAsksForMembers()}catch(e){}
   const r=inApp?route:'tonight';
   views.forEach(v=>{$('v-'+v).hidden=v!==r});
   document.querySelectorAll('.tabs a').forEach(a=>a.setAttribute('aria-current',a.getAttribute('href')==='#'+r?'page':'false'));
-  renderNext();renderTopics();renderRoster();renderAsk();renderMix();renderNotes();if(isHost)renderHost();
+  renderNext();renderTopics();renderRoster();renderAsk();renderMix();renderNotes();if(isHost){renderHost();renderSessBooking()}
 }
 
 function hostedBy(s){const lead=s.leadHost&&s.leadHost.name;const seg=SEGKEYS.map((k,i)=>[i,(s.segHosts||{})[k]]).filter(([i,x])=>x&&x.name&&x.name!==lead).map(([i,x])=>x.name+' ('+['the stool','the spotlight','the main pour','last call'][i]+')');return [lead,...seg].filter(Boolean).join(', ')}
+function renderMyBookings(){const box=$('myBookings');if(!box)return;const map=(S.bookings[uid]||{}).map||{};const up=upcoming().filter(x=>map[x.id]);
+  box.replaceChildren(...(up.length?[h('div',{class:'muted small',text:'Your bookings'})]:[]),...up.map(x=>h('div',{class:'row between',style:'margin-top:6px'},h('span',{text:shortDate(x.date)+' · '+SPOT[map[x.id].type]+(map[x.id].title?': '+map[x.id].title:'')}),
+    h('button',{class:'btn sm',type:'button',onclick:()=>{if(!confirm('Cancel your spotlight on '+shortDate(x.date)+'?'))return;const m={...map};delete m[x.id];guard(()=>Object.keys(m).length?db.doc('bookings/'+uid).set({map:m}):db.doc('bookings/'+uid).delete(),'Booking cancelled')}},'Cancel'))))}
 function renderNext(){
   const s=nextSession(),box=$('nextCard');
+  renderMyBookings();
   const up=upcoming();const sel=$('bk-session');const prev=sel.value;sel.replaceChildren(...up.map(x=>h('option',{value:x.id,text:shortDate(x.date)})));if(prev)sel.value=prev;
   if(!s){box.replaceChildren(h('div',{class:'empty'},h('div',{text:'No call on the calendar yet.'}),h('div',{class:'small',style:'margin-top:6px',text:'The host adds calls in the back bar. You\'ll get the pre-meeting agenda three days before.'})));$('coming').replaceChildren();$('comingCount').textContent='0 yes';return}
   const th=themeFor(s),closed=voteClosed(s),spot=spotlightFor(s),mine=rsvpOf(uid,s.id);
@@ -1698,8 +1705,19 @@ $('ros-reset').onclick=()=>{clearInterval(ros.t);ros={i:0,left:SEGS[0][1]*60,run
 $('ros-session').onchange=()=>renderHost();
 
 let editingSession=null;
-function fillSess(id){editingSession=id;const s=id?sessById(id):{};$('s-date').value=s.date||'';$('s-spot').value=s.spotlight||'';$('s-start').value=s.start||'16:00';$('s-end').value=s.end||'17:30';$('s-theme').value=s.theme||'';$('s-prompts').value=(s.prompts||[]).join('\n');$('s-zoom').value=s.zoom||'';fillHostPicks(s);$('s-editing').textContent=id?'Editing '+shortDate(s.date):''}
+function fillSess(id){editingSession=id;const s=id?sessById(id):{};$('s-date').value=s.date||'';$('s-spot').value=s.spotlight||'';$('s-spot-title').value=s.spotTitle||'';renderSessBooking();$('s-start').value=s.start||'16:00';$('s-end').value=s.end||'17:30';$('s-theme').value=s.theme||'';$('s-prompts').value=(s.prompts||[]).join('\n');$('s-zoom').value=s.zoom||'';fillHostPicks(s);$('s-editing').textContent=id?'Editing '+shortDate(s.date):''}
 $('s-new').onclick=()=>fillSess(null);
+// Shows who booked the spotlight on the call being edited, with a Remove button.
+function renderSessBooking(){const box=$('s-booking');if(!box)return;const sid=editingSession;const b=sid?bookingsFor(sid):[];
+  if(!b.length){box.replaceChildren(sid?h('p',{class:'muted small',style:'margin:0',text:'No member has booked the spotlight for this call.'}):'');return}
+  const over=!!$('s-spot').value;
+  box.replaceChildren(...b.map(x=>h('div',{class:'row between',style:'gap:10px;padding:10px 12px;border:1px solid rgba(0,0,0,.12);border-radius:10px'},
+    h('div',null,h('div',null,h('b',{text:nameOf(x.id)}),' booked '+SPOT[x.type]+(x.title?': "'+x.title+'"':'')),h('div',{class:'muted small',text:over?'Not used: your Spotlight choice above overrides it.':'This booking sets the spotlight unless you pick one above.'})),
+    h('button',{class:'btn sm',type:'button',onclick:()=>removeBooking(x.id,sid)},'Remove'))))}
+function removeBooking(who,sid){if(!confirm('Take '+nameOf(who)+' off the spotlight for '+shortDate((sessById(sid)||{}).date)+'? Their booking is deleted and the date opens up for someone else.'))return;
+  const map={...((S.bookings[who]||{}).map||{})};delete map[sid];
+  guard(()=>Object.keys(map).length?db.doc('bookings/'+who).set({map}):db.doc('bookings/'+who).delete(),'Booking removed')}
+$('s-spot').addEventListener('change',renderSessBooking);
 
 // ---------- Host roles: who can host (from /api/team) and who's hosting each call ----------
 const SEGKEYS=['stool','spot','pour','last'];
@@ -1727,7 +1745,7 @@ function renderHost(){
   if(s){const sp=spotlightFor({id:sid,...s});$('ros-info').replaceChildren(h('div',{class:'theme',style:'font-size:22px;margin:0 0 6px',text:themeFor(s)||'Theme from the vote'}),s.leadHost&&s.leadHost.name&&h('div',{class:'muted',text:'Lead host: '+s.leadHost.name}),sp&&h('div',{class:'muted',text:'Spotlight: '+SPOT[sp.type]+(sp.by?' · '+nameOf(sp.by):'')+(sp.title?' · '+sp.title:'')}),(s.prompts||[]).length&&h('ol',{class:'prompts'},s.prompts.map(p=>h('li',{text:p}))));const y=yesFor(sid);$('ros-faces').replaceChildren(...(y.length?y.map(face):[h('div',{class:'muted small',text:'No yeses yet.'})]))}
   else{$('ros-info').replaceChildren(h('div',{class:'muted',text:'Add a call below.'}));$('ros-faces').replaceChildren()}
   renderRos();
-  $('sessList').replaceChildren(...all.slice().reverse().map(x=>{const y=yesFor(x.id).length,m=Object.keys(S.rsvps).filter(id=>rsvpOf(id,x.id)==='maybe').length;return h('li',{class:'row between'},h('div',null,h('div',{text:fmtDate(x.date)}),h('div',{class:'by',text:y+' yes · '+m+' maybe · '+(themeFor(x)||'theme from vote')})),h('button',{class:'btn sm',type:'button',onclick:()=>fillSess(x.id)},'Edit'))}));
+  $('sessList').replaceChildren(...all.slice().reverse().map(x=>{const y=yesFor(x.id).length,m=Object.keys(S.rsvps).filter(id=>rsvpOf(id,x.id)==='maybe').length;return h('li',{class:'row between'},h('div',null,h('div',{text:fmtDate(x.date)}),h('div',{class:'by',text:y+' yes · '+m+' maybe · '+(themeFor(x)||'theme from vote')+(()=>{const sp=spotlightFor(x);return sp?' · Spotlight: '+SPOT[sp.type]+(sp.by?' ('+nameOf(sp.by)+')':''):''})()})),h('button',{class:'btn sm',type:'button',onclick:()=>fillSess(x.id)},'Edit'))}));
   const noms=[];for(const [by,d] of Object.entries(S.nomDocs))for(const it of (d.items||[])){noms.push({...it,byId:by,status:(S.nomStatus[it.id]||{}).status||'pending'})}noms.sort((a,b)=>(b.createdAt||'').localeCompare(a.createdAt||''));
   $('noms').replaceChildren(...(noms.length?noms.map(n=>h('li',null,h('div',{class:'row between'},h('h3',{text:n.name+', '+n.agency}),h('span',{class:'pill '+(n.status==='approved'?'ok':n.status==='declined'?'no':'amber'),text:n.status||'pending'})),
     h('div',{class:'by',style:'margin:4px 0',text:(n.discipline||'')+' · '+(n.size||'')+' · referred by '+nameOf(n.byId)+(n.askId&&S.asks[n.askId]?' · for "'+S.asks[n.askId].title+'"':'')}),n.email&&h('div',{class:'small mono',text:n.email}),h('p',{class:'small',style:'margin:4px 0',text:n.why}),n.friction&&h('div',{class:'warnbox',text:'Friction noted: '+n.friction}),
@@ -1831,7 +1849,7 @@ function stoolSec(sid,s){const att=attOf(sid);const present=att.present||{},intr
   const walk=h('form',{class:'row',style:'margin-top:12px;flex-wrap:nowrap',onsubmit:e=>{e.preventDefault();const n=wi.value.trim();if(!n)return;const id='w_'+Date.now().toString(36);saveAtt(sid,{...att,present:{...present,[id]:{name:n,at:new Date().toISOString(),walkin:true}}});stoolTab='here';wi.value=''}},wi,h('button',{class:'btn sm',type:'submit'},'Add walk-in'));
   return h('div',null,h('p',{class:'muted small',style:'margin:0 0 10px',text:'Welcome everyone, then go round the room: name, agency, and one thing on your mind this month. Tap Introduced as each person speaks.'}),tabs,body,walk)}
 function spotSec(sid,s,sp){const rn=runNotesOf(sid);const links=String(rn.spotLinks||'').split('\n').map(l=>l.trim()).filter(Boolean).map(l=>{const m=l.match(/^(.*?)\s*\|\s*(https?:\/\/\S+)$/);return m?{label:m[1]||m[2],url:m[2]}:/^https?:\/\//.test(l)?{label:l.replace(/^https?:\/\//,''),url:l}:null}).filter(Boolean);
-  const who=sp&&sp.by?h('p',{class:'big-line'},h('b',{text:SPOT[sp.type]+': '}),nameOf(sp.by)+(sp.title?', "'+sp.title+'"':'')):h('p',{class:'big-line',text:sp?SPOT[sp.type]+' (host-led tonight)':'No spotlight booked. Run Cheers or Pour One Out.'});
+  const who=sp&&sp.by?h('p',{class:'big-line'},h('b',{text:SPOT[sp.type]+': '}),nameOf(sp.by)+(sp.title?', "'+sp.title+'"':'')):h('p',{class:'big-line',text:sp?SPOT[sp.type]+(sp.title?': "'+sp.title+'"':'')+' (host-led tonight)':'No spotlight booked. Run Cheers or Pour One Out.'});
   if(editSpot){const ta=h('textarea',{rows:7,placeholder:'Speaking notes: how you\'ll introduce it, the questions to ask, how to hand back to the room.'});ta.value=rn.spotNotes||'';const tl=h('textarea',{rows:3,placeholder:'One per line: Label | https://link (slides, a doc, a template)'});tl.value=rn.spotLinks||'';
     return h('div',null,who,h('label',null,'Speaking notes',ta),h('label',null,'Links and resources',tl),h('div',{class:'row'},h('button',{class:'btn pour sm',type:'button',onclick:async()=>{await saveRun(sid,{spotNotes:ta.value,spotLinks:tl.value});editSpot=false;document.activeElement.blur();renderRunAcc()}},'Save notes'),h('button',{class:'btn sm',type:'button',onclick:()=>{editSpot=false;renderRunAcc()}},'Cancel')))}
   return h('div',null,who,rn.spotNotes?h('div',{class:'notes-read'},...rn.spotNotes.split(/\n\s*\n/).map(p=>h('p',{text:p}))):h('p',{class:'muted small',text:'No speaking notes yet.'}),
@@ -1903,7 +1921,7 @@ function esc(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;',
 const SCR_ROTATE=10000;
 const KNOW_HTML='<div class="hd" style="font-size:150px">Know any other <em>good agency owners?</em></div><p class="sub">Invite them to pull up a stool. Refer them in the members\' area under Save a seat, or send them to gotanythingstronger.ca.</p>';
 const WARMUPS=["One win since the last call. Big or small.","The best thing a client said to you this month. Or the worst.","One tool you couldn't run your agency without right now.","What's keeping you up at night this month?","If you could fire one task forever, which one?","The last thing that made you say \"why are we still doing this?\""];
-const SPOT_DESC={give:"A member shares a tool, skill, template or process that helps everybody.",hotseat:"One real problem. The room fires questions and blunt feedback. No mixer.",cheers:"Wins around the room. The ones that remind you why you started.",pourout:"For the client, the deal or the week you lost. Timed, no names, no judgement."};
+const SPOT_DESC={give:"A member shares a tool, skill, template or process that helps everybody.",hotseat:"One real problem. The room fires questions and blunt feedback. No mixer.",cheers:"Wins around the room. The ones that remind you why you started.",pourout:"For the client, the deal or the week you lost. Timed, no names, no judgement.",house:"The host's pick: one focus, then the room weighs in."};
 const RULES=[["What's said here stays here","No recordings. Call notes go out anonymized: insights, never names."],["No selling","Members do business together. One to one, outside the call."],["No poaching","Not the clients, and not the staff, of anyone you meet here."],["Give as much as you take","Real numbers, real mistakes, real wins. The room only works if everyone brings something to the bar."]];
 const SCR_CSS=`@font-face{font-family:'GAS Display';font-weight:800;src:url(fonts/big-shoulders-display-latin-800-normal.woff2) format('woff2')}@font-face{font-family:'GAS Display';font-weight:900;src:url(fonts/big-shoulders-display-latin-900-normal.woff2) format('woff2')}@font-face{font-family:'GAS Serif';font-style:normal;src:url(fonts/instrument-serif-latin-400-normal.woff2) format('woff2')}@font-face{font-family:'GAS Serif';font-style:italic;src:url(fonts/instrument-serif-latin-400-italic.woff2) format('woff2')}@font-face{font-family:'GAS Sans';font-weight:400;src:url(fonts/instrument-sans-latin-400-normal.woff2) format('woff2')}@font-face{font-family:'GAS Sans';font-weight:600;src:url(fonts/instrument-sans-latin-600-normal.woff2) format('woff2')}@font-face{font-family:'GAS Mono';src:url(fonts/ibm-plex-mono-latin-400-normal.woff2) format('woff2')}
 *{box-sizing:border-box}html,body{margin:0;height:100%;background:#0E0A08;overflow:hidden;cursor:none}
@@ -1996,7 +2014,7 @@ function scrSlides(){const sid=rosSession(),s=sessById(sid)||{};const i=ros.i;co
     L.push(rule(0),pr(0),rule(1),...who);L.push(rule(2),pr(1),rule(3),vote,pr(2),sub,{k:'know',eb:'Grow the room',html:KNOW_HTML},pr(3));
     return {seg:0,list:L}}
   if(i===1){const by=sp&&sp.by;const m=by?(S.members[by]||{}):{};
-    return {seg:1,list:[{k:'spot'+(sp?sp.type+by:''),eb:'Tonight\'s spotlight · 20 minutes',html:'<div class="hd" style="font-size:170px">'+esc(sp?SPOT[sp.type]:'Cheers')+'</div><p class="sub" style="margin-top:18px">'+esc(sp?SPOT_DESC[sp.type]:SPOT_DESC.cheers)+'</p>'+(by?'<div class="spot"><div data-av="'+by+'"></div><div><div class="nm">'+esc(nameOf(by))+'</div><div class="ag">'+esc(m.agency||'')+'</div>'+(sp.title?'<div class="tt">"'+esc(sp.title)+'"</div>':'')+'</div></div>':'')}]}}
+    return {seg:1,list:[{k:'spot'+(sp?sp.type+by:''),eb:'Tonight\'s spotlight · 20 minutes',html:'<div class="hd" style="font-size:170px">'+esc(sp?SPOT[sp.type]:'Cheers')+'</div><p class="sub" style="margin-top:18px">'+esc(sp?SPOT_DESC[sp.type]:SPOT_DESC.cheers)+'</p>'+(by?'<div class="spot"><div data-av="'+by+'"></div><div><div class="nm">'+esc(nameOf(by))+'</div><div class="ag">'+esc(m.agency||'')+'</div>'+(sp.title?'<div class="tt">"'+esc(sp.title)+'"</div>':'')+'</div></div>':(sp&&sp.title?'<div class="spot"><div><div class="tt">"'+esc(sp.title)+'"</div></div></div>':''))}]}}
   if(i===2){const q=scrQ(sid,s);
     if(!q.cur)return {seg:2,list:[{k:'pour-'+topic,eb:'The main pour · 52 minutes',html:'<div class="hd" style="font-size:'+scrSize(topic,170,96)+'px">'+esc(topic||'The main pour')+'</div>'}]};
     return {seg:2,list:[{k:'q-'+q.cur,eb:'The main pour · Question '+q.num,html:'<div class="qtopic">'+esc(topic||'')+'</div><div class="q" style="font-size:'+scrSize(q.cur,140,78)+'px">'+esc(q.cur)+'</div>'}]}}
@@ -2271,7 +2289,7 @@ function inviteNoteFor(name,discipline){const cat=INV_CATS.find(c=>c[0]===discip
 $('invForm').onsubmit=async e=>{e.preventDefault();const ok=await sendInvite({email:$('inv-email').value.trim().toLowerCase(),name:$('inv-name').value.trim(),note:invNote(),kind:'direct'});if(ok){const st=$('inv-style').value,cat=$('inv-cat').value;e.target.reset();$('inv-style').value=st;$('inv-cat').value=cat;$('inv-cat').dispatchEvent(new Event('change'))}};
 $('askHostForm').onsubmit=e=>{e.preventDefault();const title=$('ah-title').value.trim();if(!title)return;const notify=$('ah-notify').checked;guard(()=>db.collection('asks').add({title,detail:$('ah-detail').value.trim(),notify,status:'open',createdAt:new Date().toISOString()}),notify?'Posted and emailed to members':'Posted');e.target.reset();$('ah-notify').checked=true};
 $('bookForm').onsubmit=e=>{e.preventDefault();const sid=$('bk-session').value;if(!sid){$('bkNote').textContent='No upcoming calls to book yet.';return}const taken=bookingsFor(sid).find(b=>b.id!==uid);if(taken){$('bkNote').textContent='That call already has a spotlight booked by '+nameOf(taken.id)+'. Pick another date.';return}const cur=(S.bookings[uid]||{}).map||{};guard(()=>db.doc('bookings/'+uid).set({map:{...cur,[sid]:{type:$('bk-type').value,title:$('bk-title').value.trim()}}}),'Spotlight booked');$('bkNote').textContent=''};
-$('sessForm').onsubmit=e=>{e.preventDefault();const data={date:$('s-date').value,start:$('s-start').value,end:$('s-end').value,spotlight:$('s-spot').value,theme:$('s-theme').value.trim(),prompts:lines($('s-prompts').value),zoom:$('s-zoom').value.trim(),...readHostPicks()};const id=editingSession||('call-'+data.date);guard(()=>db.doc('sessions/'+id).set(data),'Call saved');fillSess(id)};
+$('sessForm').onsubmit=e=>{e.preventDefault();const data={date:$('s-date').value,start:$('s-start').value,end:$('s-end').value,spotlight:$('s-spot').value,spotTitle:$('s-spot-title').value.trim(),theme:$('s-theme').value.trim(),prompts:lines($('s-prompts').value),zoom:$('s-zoom').value.trim(),...readHostPicks()};const id=editingSession||('call-'+data.date);guard(()=>db.doc('sessions/'+id).set(data),'Call saved');fillSess(id)};
 $('noteForm').onsubmit=async e=>{e.preventDefault();const sid=$('nt-session').value;if(!sid){toast('Add a call first');return}try{await db.doc('notes/'+sid).set({theme:$('nt-theme').value.trim(),insights:lines($('nt-ins').value),opportunities:lines($('nt-opp').value),give:$('nt-give').value.trim(),publishedAt:new Date().toISOString()})}catch(err){toast('Those notes didn\'t save. Try again.');return}if(!$('nt-email').checked){toast('Notes published');return}try{const r=await apiPost('/api/notes/send',{sid});toast('Notes published and emailed to '+r.sent+(r.sent===1?' person':' people'))}catch(err){toast(err.code==='mail_not_configured'?'Notes published. Email isn\'t connected yet, so nothing was sent.':'Notes published, but the email didn\'t send.')}};
 
 window.addEventListener('hashchange',render);
