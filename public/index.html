@@ -1870,7 +1870,14 @@ function spotSec(sid,s,sp){const rn=runNotesOf(sid);const links=String(rn.spotLi
   const who=sp&&sp.by?h('p',{class:'big-line'},h('b',{text:SPOT[sp.type]+': '}),nameOf(sp.by)+(sp.title?', "'+sp.title+'"':'')):h('p',{class:'big-line',text:sp?SPOT[sp.type]+(sp.title?': "'+sp.title+'"':'')+' (host-led tonight)':'No spotlight booked. Run Cheers or Pour One Out.'});
   if(editSpot){const ta=h('textarea',{rows:7,placeholder:'Speaking notes: how you\'ll introduce it, the questions to ask, how to hand back to the room.'});ta.value=rn.spotNotes||'';const tl=h('textarea',{rows:3,placeholder:'One per line: Label | https://link (slides, a doc, a template)'});tl.value=rn.spotLinks||'';
     return h('div',null,who,h('label',null,'Speaking notes',ta),h('label',null,'Links and resources',tl),h('div',{class:'row'},h('button',{class:'btn pour sm',type:'button',onclick:async()=>{await saveRun(sid,{spotNotes:ta.value,spotLinks:tl.value});editSpot=false;document.activeElement.blur();renderRunAcc()}},'Save notes'),h('button',{class:'btn sm',type:'button',onclick:()=>{editSpot=false;renderRunAcc()}},'Cancel')))}
-  return h('div',null,who,rn.spotNotes?h('div',{class:'notes-read'},...rn.spotNotes.split(/\n\s*\n/).map(p=>h('p',{text:p}))):h('p',{class:'muted small',text:'No speaking notes yet.'}),
+  const dk=s&&s.deck;const spCtl=dk&&dk.count?(()=>{const t=spotTotal(s);const k=Math.min(scrSp,t-1);const onSpot=ros.i===1;
+    return h('div',{style:'margin:0 0 16px;padding:12px;border:1px solid rgba(227,155,55,.35);border-radius:12px'},
+      h('div',{class:'row',style:'align-items:center;gap:8px;flex-wrap:wrap'},h('span',{class:'q-label',style:'margin:0',text:'On screen: '+(k===0?'Title slide':'Slide '+k+' of '+dk.count)}),
+        h('button',{class:'btn sm',type:'button',disabled:k===0,onclick:()=>spotStep(-1)},'◀ Prev slide'),h('button',{class:'btn sm pour',type:'button',disabled:k>=t-1,onclick:()=>spotStep(1)},'Next slide ▶')),
+      h('img',{src:k===0?'confession.jpg':'/api/deck/'+encodeURIComponent(sid)+'/'+k+'?v='+dk.v,alt:'',style:'display:block;width:100%;max-width:420px;margin-top:10px;border-radius:6px;aspect-ratio:16/9;object-fit:contain;background:#000'}),
+      !onSpot&&h('p',{class:'muted small',style:'margin:8px 0 0',text:'The screen shows these once the timer reaches the Spotlight.'}),
+      h('p',{class:'muted small',style:'margin:6px 0 0',text:'Arrow keys work too, in this window, the pop-out or the screen.'}))})():null;
+  return h('div',null,spCtl,who,rn.spotNotes?h('div',{class:'notes-read'},...rn.spotNotes.split(/\n\s*\n/).map(p=>h('p',{text:p}))):h('p',{class:'muted small',text:'No speaking notes yet.'}),
     links.length&&h('div',{class:'row',style:'margin:10px 0 0;flex-wrap:wrap'},...links.map(l=>h('a',{class:'btn sm',href:l.url,target:'_blank',rel:'noopener',text:'↗ '+l.label}))),
     h('div',{style:'margin-top:12px'},h('button',{class:'btn sm',type:'button',onclick:()=>{editSpot=true;renderRunAcc()}},rn.spotNotes||links.length?'Edit notes and links':'Add speaking notes and links')))}
 function pourSec(sid,s){const rn=runNotesOf(sid);const used=wingsUsedBy[sid]||(wingsUsedBy[sid]=new Set());const custom=(rn.extraQs||[]);const qb=questionBase(sid,s);const topic=qb.topic,all=qb.all,prep=qb.prep;
@@ -1934,8 +1941,13 @@ let scrWin=null,scrKey='',scrTimer=null,scrForce=null,scrLc=0,scrLcSeg=-1,scrSp=
 const SCR_LC_N=4;
 // Last call slides advance by hand: → / Next slide steps through them, then on to the end
 function spotManualN(){if(ros.i!==1)return 0;const r=scrSlides();return r.manual?r.list.length:0}
-function scrNext(){const sn=spotManualN();if(sn&&scrSp<sn-1){scrSp++;scrKey='';updateScreen();return}if(ros.i===3&&scrLc<SCR_LC_N-1){scrLc++;scrKey='';updateScreen();renderRunAcc(true);updatePop();return}$('ros-next').click()}
-function scrPrev(){if(spotManualN()&&scrSp>0){scrSp--;scrKey='';updateScreen();return}if(ros.i===3&&scrLc>0){scrLc--;scrKey='';updateScreen();renderRunAcc(true);updatePop();return}$('ros-prev').click()}
+document.addEventListener('keydown',e=>{if(e.key!=='ArrowRight'&&e.key!=='ArrowLeft')return;if(/INPUT|TEXTAREA|SELECT/.test((e.target&&e.target.tagName)||'')||e.target.isContentEditable)return;const pane=document.querySelector('[data-bbp=run]');if(!pane||pane.hidden||!isHost)return;if(ros.i!==1&&ros.i!==3)return;e.preventDefault();e.key==='ArrowRight'?scrNext():scrPrev()});
+function spotTotal(s){return 1+((s&&s.deck&&s.deck.count)||0)}
+function spotRefresh(){scrKey='';updateScreen();renderRunAcc(true);popKey='';updatePop()}
+// Buttons in Run the call and the pop-out: step through the Spotlight title slide and uploaded slides.
+function spotStep(dir){const s=sessById(rosSession())||{};const t=spotTotal(s);scrSp=Math.max(0,Math.min(t-1,scrSp+dir));spotRefresh()}
+function scrNext(){const sn=spotManualN();if(sn&&scrSp<sn-1){scrSp++;spotRefresh();return}if(ros.i===3&&scrLc<SCR_LC_N-1){scrLc++;scrKey='';updateScreen();renderRunAcc(true);updatePop();return}$('ros-next').click()}
+function scrPrev(){if(spotManualN()&&scrSp>0){scrSp--;spotRefresh();return}if(ros.i===3&&scrLc>0){scrLc--;scrKey='';updateScreen();renderRunAcc(true);updatePop();return}$('ros-prev').click()}
 function esc(t){return String(t==null?'':t).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))}
 const SCR_ROTATE=10000;
 const KNOW_HTML='<div class="hd" style="font-size:150px">Know any other <em>good agency owners?</em></div><p class="sub">Invite them to pull up a stool. Refer them in the members\' area under Save a seat, or send them to gotanythingstronger.ca.</p>';
@@ -2077,7 +2089,7 @@ async function popTimer(){if(popWin&&!popWin.closed){popWin.focus();return}
   popWin=w;const d=w.document;d.title='Meeting controller';document.querySelectorAll('link[rel=stylesheet],style').forEach(n=>d.head.appendChild(n.cloneNode(true)));const st=d.createElement('style');st.textContent=POP_CSS;d.head.appendChild(st);
   d.body.innerHTML='<div class="w"><div class="seg"><span id="pSeg"></span><span id="pNext"></span></div><div class="clock" id="pClock">00:00</div><div class="bar" id="pBar"></div><div class="btns"><button id="pPrev" title="Back a section">◀</button><button class="go" id="pGo">Start</button><button id="pNx" title="Next section">▶</button><button id="pReset" title="Reset">↺</button></div><div class="topic" id="pTopic"></div><nav class="ptabs" id="pTabs"></nav></div><div id="members" class="pbody"><div class="acc-b" id="pBody"></div></div>';
   d.getElementById('pPrev').onclick=()=>$('ros-prev').click();d.getElementById('pGo').onclick=()=>$('ros-go').click();d.getElementById('pNx').onclick=()=>$('ros-next').click();d.getElementById('pReset').onclick=()=>{if(w.confirm('Reset the timer to the start?'))$('ros-reset').click()};
-  w.addEventListener('keydown',e=>{if(/INPUT|TEXTAREA|SELECT/.test((e.target&&e.target.tagName)||''))return;if(e.key===' '){e.preventDefault();$('ros-go').click()}else if(e.key==='ArrowRight')scrNext();else if(e.key==='ArrowLeft')$('ros-prev').click()});
+  w.addEventListener('keydown',e=>{if(/INPUT|TEXTAREA|SELECT/.test((e.target&&e.target.tagName)||''))return;if(e.key===' '){e.preventDefault();$('ros-go').click()}else if(e.key==='ArrowRight')scrNext();else if(e.key==='ArrowLeft')scrPrev()});
   w.addEventListener('pagehide',()=>{popWin=null;$('ros-pop').textContent='⧉ Pop out controller'});
   $('ros-pop').textContent='⧉ Controller is popped out';popKey='';updatePop();renderRunAcc(true)}
 
