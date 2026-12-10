@@ -1184,7 +1184,7 @@ body.q-drag,body.q-drag *{cursor:grabbing!important;user-select:none}
     <div class="bb-pane" data-bbp="run" role="tabpanel">
     <div class="panel run-top">
       <div class="run-head">
-        <div><div class="muted mono small" id="ros-seg">Ready</div><div class="clock" id="ros-clock">08:00</div></div>
+        <div><div class="muted mono small" id="ros-seg">Ready</div><div class="clock" id="ros-clock">08:00</div><div class="mono small" id="ros-call" style="margin-top:8px"></div></div>
         <div class="run-meta"><select id="ros-session" style="width:auto"></select><div id="ros-info"></div></div>
       </div>
       <div class="segs" id="ros-bar"></div>
@@ -1687,25 +1687,41 @@ function renderNotes(){
 }
 
 // HOST
-let ros={i:0,left:SEGS[0][1]*60,running:false,t:null};
+// The run of show keeps time from the real clock, so it stays right while the browser sits behind Zoom and survives a refresh.
+// ros.spent[i] = seconds spent in each section (kept when you move back and forth); ros.call = seconds since the call started.
+const CALL_MIN=SEGS.reduce((a,x)=>a+x[1],0);
+function rosBlank(){return {i:0,left:SEGS[0][1]*60,running:false,t:null,spent:SEGS.map(()=>0),call:0,last:0}}
+function rosSync(){const now=Date.now();if(ros.running&&ros.last){const dt=Math.max(0,(now-ros.last)/1000);ros.call+=dt;if(ros.i<SEGS.length)ros.spent[ros.i]+=dt}ros.last=now;ros.left=ros.i<SEGS.length?Math.round(SEGS[ros.i][1]*60-ros.spent[ros.i]):0}
+function rosSave(){try{localStorage.setItem('gas-ros',JSON.stringify({sid:rosSession(),i:ros.i,running:ros.running,spent:ros.spent,call:ros.call,last:ros.last}))}catch(e){}}
+function rosLoad(){const r=rosBlank();try{const v=JSON.parse(localStorage.getItem('gas-ros')||'null');if(v&&Array.isArray(v.spent)&&Date.now()-v.last<6*3600e3){Object.assign(r,{i:v.i,running:!!v.running,spent:v.spent,call:v.call,last:v.last,sid:v.sid})}}catch(e){}return r}
+let ros=rosLoad();
+function fmtDur(sec){sec=Math.round(Math.abs(sec));return Math.floor(sec/60)+':'+String(sec%60).padStart(2,'0')}
+// Whole-call pace: time so far plus what's left of the plan for this and later sections, against 90 minutes.
+function rosPace(){let rest=0;for(let j=Math.min(ros.i,SEGS.length);j<SEGS.length;j++)rest+=Math.max(0,SEGS[j][1]*60-ros.spent[j]);const proj=ros.call+rest;return {proj,diff:proj-CALL_MIN*60,left:CALL_MIN*60-ros.call,finish:new Date(Date.now()+rest*1000)}}
+function rosCallLine(){if(!ros.call&&!ros.running)return 'Whole call: '+CALL_MIN+' minutes';const p=rosPace();const t=p.finish.toLocaleTimeString([], {hour:'numeric',minute:'2-digit'}).toLowerCase();
+  const pace=Math.abs(p.diff)<60?'on pace':Math.round(Math.abs(p.diff)/60)+' min '+(p.diff>0?'over':'under');
+  return 'Call '+fmtDur(ros.call)+' in · '+(p.left>=0?fmtDur(p.left)+' left':fmtDur(p.left)+' past 90')+' · '+pace+', finish ~'+t}
+function rosClock(){return ros.left>=0?fmtDur(ros.left).padStart(5,'0'):'+'+fmtDur(ros.left)}
 function rosSession(){return $('ros-session').value||(nextSession()||{}).id}
 function renderRos(){
-  const mm=Math.floor(Math.max(0,ros.left)/60),ss=Math.max(0,ros.left)%60;
-  $('ros-clock').textContent=String(mm).padStart(2,'0')+':'+String(ss).padStart(2,'0');
-  $('ros-clock').style.color=ros.left<=60?'var(--warn)':'';
+  $('ros-clock').textContent=rosClock();
+  $('ros-clock').style.color=ros.i>=SEGS.length?'':ros.left<0?'#D9776B':ros.left<=60?'var(--warn)':'';
+  const cl=$('ros-call');if(cl){cl.textContent=rosCallLine();const p=rosPace();cl.style.color=(ros.call||ros.running)&&p.diff>=60?'var(--warn)':''}
   const s=sessById(rosSession());const sp=spotlightFor(s?{id:rosSession(),...s}:null);
   const segName=i=>i===1&&sp?'Spotlight: '+SPOT[sp.type]:SEGS[i][0];
   $('ros-seg').textContent=ros.i<SEGS.length?segName(ros.i)+hostTag(s,ros.i)+(ros.running?'':' · paused'):'Done. Cheers.';
   $('ros-go').textContent=ros.running?'Pause':'Start';
-  $('ros-bar').replaceChildren(...SEGS.map(([n,m],i)=>{const sp_=h('span',{class:i<ros.i?'done':i===ros.i?'now':'',style:'flex:'+m});if(i===ros.i){const pct=(1-ros.left/(m*60))*100;sp_.appendChild(h('i',{style:'width:'+pct+'%'}))}return sp_}));
-  $('ros-list').replaceChildren(...SEGS.map(([n,m],i)=>h('li',{class:i<ros.i?'done':i===ros.i?'now':''},h('span',{text:segName(i)+hostTag(s,i)}),h('span',{class:'mono',text:m+' min'}))));;renderWings();updatePop()
+  $('ros-bar').replaceChildren(...SEGS.map(([n,m],i)=>{const sp_=h('span',{class:i<ros.i?'done':i===ros.i?'now':'',style:'flex:'+m});if(i===ros.i){const pct=Math.min(100,(1-ros.left/(m*60))*100);sp_.appendChild(h('i',{style:'width:'+pct+'%'}))}return sp_}));
+  $('ros-list').replaceChildren(...SEGS.map(([n,m],i)=>h('li',{class:i<ros.i?'done':i===ros.i?'now':''},h('span',{text:segName(i)+hostTag(s,i)}),h('span',{class:'mono',text:ros.spent[i]>=1?fmtDur(ros.spent[i])+' of '+m+' min':m+' min'}))));;renderWings();updatePop()
 }
-function tick(){if(!ros.running)return;ros.left--;if(ros.left<0){ros.i++;if(ros.i>=SEGS.length){ros.running=false;clearInterval(ros.t)}else ros.left=SEGS[ros.i][1]*60}renderRos()}
-$('ros-go').onclick=()=>{if(ros.i>=SEGS.length)return;ros.running=!ros.running;clearInterval(ros.t);if(ros.running)ros.t=setInterval(tick,1000);renderRos()};
-$('ros-next').onclick=()=>{ros.i=Math.min(SEGS.length,ros.i+1);ros.left=ros.i<SEGS.length?SEGS[ros.i][1]*60:0;if(ros.i>=SEGS.length){ros.running=false;clearInterval(ros.t)}renderRos()};
-$('ros-prev').onclick=()=>{ros.i=Math.max(0,Math.min(SEGS.length,ros.i)-1);ros.left=SEGS[ros.i][1]*60;renderRos()};
+// A section that runs long counts up in red; nothing moves on until the host does.
+function tick(){if(!ros.running)return;rosSync();rosSave();renderRos()}
+$('ros-go').onclick=()=>{if(ros.i>=SEGS.length)return;rosSync();ros.running=!ros.running;clearInterval(ros.t);if(ros.running)ros.t=setInterval(tick,1000);rosSync();rosSave();renderRos()};
+$('ros-next').onclick=()=>{rosSync();ros.i=Math.min(SEGS.length,ros.i+1);if(ros.i>=SEGS.length){ros.running=false;clearInterval(ros.t)}rosSync();rosSave();renderRos()};
+$('ros-prev').onclick=()=>{rosSync();ros.i=Math.max(0,Math.min(SEGS.length,ros.i)-1);rosSync();rosSave();renderRos()};
+rosSync();if(ros.running)ros.t=setInterval(tick,1000);
 $('ros-pop').onclick=popTimer;$('ros-screen').onclick=openScreen;
-$('ros-reset').onclick=()=>{clearInterval(ros.t);ros={i:0,left:SEGS[0][1]*60,running:false,t:null};renderRos()};
+$('ros-reset').onclick=()=>{if(ros.call>5&&!confirm('Reset every timer, including the whole-call clock?'))return;clearInterval(ros.t);ros=rosBlank();rosSave();renderRos()};
 $('ros-session').onchange=()=>renderHost();
 
 let editingSession=null;
@@ -1917,7 +1933,7 @@ function lastSec(sid,s){const up=upcoming();const k=up.findIndex(x=>x.id===sid||
 let popWin=null;
 function pourNext(sid){const s=sessById(sid);if(!s)return null;const used=wingsUsedBy[sid]||(wingsUsedBy[sid]=new Set());const all=questionBase(sid,s).all;const sk=wingsSkipped[sid]||[];
   const open=all.filter(q=>!used.has(q)).sort((x,y)=>sk.indexOf(x)-sk.indexOf(y));return open[0]?{q:open[0],done:()=>{used.add(open[0]);renderRunAcc();updatePop()}}:null}
-const POP_CSS=`*{box-sizing:border-box}body{margin:0;background:#140F0C;color:#F2E7D6;font-family:Inter,-apple-system,Segoe UI,Helvetica,Arial,sans-serif;user-select:none}
+const POP_CSS=`*{box-sizing:border-box}.pcall{font:500 13px/1.4 "IBM Plex Mono",monospace;color:#CDBFAE;text-align:center;margin:-2px 0 10px}.pcall.warn{color:#E8735A}body{margin:0;background:#140F0C;color:#F2E7D6;font-family:Inter,-apple-system,Segoe UI,Helvetica,Arial,sans-serif;user-select:none}
 .w{padding:12px 14px;display:flex;flex-direction:column;gap:8px;min-height:100vh}
 .seg{font:600 12px/1.2 ui-monospace,Menlo,monospace;letter-spacing:.1em;text-transform:uppercase;color:#E39B37;display:flex;justify-content:space-between;gap:8px}
 .seg span:last-child{color:#A89887}
@@ -2073,9 +2089,9 @@ function updateScreen(){const w=scrWin;if(!w||w.closed){scrWin=null;clearInterva
   d.getElementById('sFoot').textContent=seg<4?segNames[seg]:'gotanythingstronger.ca';
   const tm=d.getElementById('sTimer');tm.classList.toggle('on',started&&ros.i<SEGS.length);d.body.classList.toggle('timing',started&&ros.i<SEGS.length);
   if(started&&ros.i<SEGS.length){const short=['Stool','Spotlight','Main pour','Last call'];tm.innerHTML='';SEGS.forEach(([nm,m],j)=>{const c=d.createElement('div');const l=d.createElement('span');l.textContent=short[j];const v=d.createElement('b');
-    if(j<ros.i){c.className='done';v.textContent='✓'}else if(j===ros.i){c.className='now'+(ros.left<=60?' warn':'');v.textContent=mm+':'+String(ss).padStart(2,'0');const pg=d.createElement('i');pg.style.width=((1-ros.left/(m*60))*100)+'%';c.appendChild(pg)}else v.textContent=m+' min';
+    if(j<ros.i){c.className='done';v.textContent='✓'}else if(j===ros.i){c.className='now'+(ros.left<=60?' warn':'');v.textContent=mm+':'+String(ss).padStart(2,'0');const pg=d.createElement('i');pg.style.width=Math.min(100,(1-ros.left/(m*60))*100)+'%';c.appendChild(pg)}else v.textContent=m+' min';
     c.prepend(l,v);tm.appendChild(c)})}
-  const bar=d.getElementById('sBar');bar.innerHTML='';SEGS.forEach(([nm,m],j)=>{const it=d.createElement('i');it.style.flex=m;if(j<ros.i)it.className='done';if(j===ros.i&&ros.i<SEGS.length){const b=d.createElement('b');b.style.width=((1-ros.left/(m*60))*100)+'%';it.appendChild(b)}bar.appendChild(it)});
+  const bar=d.getElementById('sBar');bar.innerHTML='';SEGS.forEach(([nm,m],j)=>{const it=d.createElement('i');it.style.flex=m;if(j<ros.i)it.className='done';if(j===ros.i&&ros.i<SEGS.length){const b=d.createElement('b');b.style.width=Math.min(100,(1-ros.left/(m*60))*100)+'%';it.appendChild(b)}bar.appendChild(it)});
   if(key===scrKey)return;scrKey=key;
   const el=d.createElement('div');el.className='sl'+(slide.lc?' lc':'')+(slide.cls?' '+slide.cls:'');el.innerHTML=(slide.eb?'<div class="eb">'+esc(slide.eb)+'</div>':'')+slide.html+(slide.seal?'<div class="seal">Owners<br>only</div>':'');
   el.querySelectorAll('[data-faces]').forEach(f=>f.dataset.faces.split(',').filter(Boolean).forEach(id=>{const c=d.createElement('div');c.className='face';c.appendChild(scrAvatar(d,id));const t=d.createElement('div');const b=d.createElement('b');b.textContent=personName(id);const sp=d.createElement('span');sp.textContent=(S.members[id]||{}).agency||'';t.append(b,sp);c.appendChild(t);f.appendChild(c)}));
@@ -2087,7 +2103,7 @@ async function popTimer(){if(popWin&&!popWin.closed){popWin.focus();return}
   try{if('documentPictureInPicture' in window)w=await documentPictureInPicture.requestWindow({width:440,height:720})}catch(e){w=null}
   if(!w){w=window.open('','gasTimer','popup,width=460,height=760');if(!w){toast('Your browser blocked the pop-out. Allow pop-ups for this site and try again.');return}w.document.open();w.document.write('<!doctype html><title>Run of show</title><body></body>');w.document.close()}
   popWin=w;const d=w.document;d.title='Meeting controller';document.querySelectorAll('link[rel=stylesheet],style').forEach(n=>d.head.appendChild(n.cloneNode(true)));const st=d.createElement('style');st.textContent=POP_CSS;d.head.appendChild(st);
-  d.body.innerHTML='<div class="w"><div class="seg"><span id="pSeg"></span><span id="pNext"></span></div><div class="clock" id="pClock">00:00</div><div class="bar" id="pBar"></div><div class="btns"><button id="pPrev" title="Back a section">◀</button><button class="go" id="pGo">Start</button><button id="pNx" title="Next section">▶</button><button id="pReset" title="Reset">↺</button></div><div class="topic" id="pTopic"></div><nav class="ptabs" id="pTabs"></nav></div><div id="members" class="pbody"><div class="acc-b" id="pBody"></div></div>';
+  d.body.innerHTML='<div class="w"><div class="seg"><span id="pSeg"></span><span id="pNext"></span></div><div class="clock" id="pClock">00:00</div><div class="pcall" id="pCall"></div><div class="bar" id="pBar"></div><div class="btns"><button id="pPrev" title="Back a section">◀</button><button class="go" id="pGo">Start</button><button id="pNx" title="Next section">▶</button><button id="pReset" title="Reset">↺</button></div><div class="topic" id="pTopic"></div><nav class="ptabs" id="pTabs"></nav></div><div id="members" class="pbody"><div class="acc-b" id="pBody"></div></div>';
   d.getElementById('pPrev').onclick=()=>$('ros-prev').click();d.getElementById('pGo').onclick=()=>$('ros-go').click();d.getElementById('pNx').onclick=()=>$('ros-next').click();d.getElementById('pReset').onclick=()=>{if(w.confirm('Reset the timer to the start?'))$('ros-reset').click()};
   w.addEventListener('keydown',e=>{if(/INPUT|TEXTAREA|SELECT/.test((e.target&&e.target.tagName)||''))return;if(e.key===' '){e.preventDefault();$('ros-go').click()}else if(e.key==='ArrowRight')scrNext();else if(e.key==='ArrowLeft')scrPrev()});
   w.addEventListener('pagehide',()=>{popWin=null;$('ros-pop').textContent='⧉ Pop out controller'});
@@ -2106,9 +2122,9 @@ function updatePop(){const w=popWin;if(!w||w.closed){popWin=null;return}const d=
   const mm=Math.floor(Math.max(0,ros.left)/60),ss=Math.max(0,ros.left)%60;
   g('pSeg').textContent=ros.i<SEGS.length?(ros.i+1)+'/4 · '+name(ros.i)+hostTag(s,ros.i)+(ros.running?'':' · paused'):'Done. Cheers.';
   g('pNext').textContent=ros.i+1<SEGS.length?'Next: '+SEGS[ros.i+1][0]+hostTag(s,ros.i+1):'';
-  const c=g('pClock');c.textContent=String(mm).padStart(2,'0')+':'+String(ss).padStart(2,'0');c.className='clock'+(ros.left<=60&&ros.i<SEGS.length?' warn':'');
+  const c=g('pClock');c.textContent=rosClock();c.className='clock'+(ros.i>=SEGS.length?'':ros.left<0?' over':ros.left<=60?' warn':'');const pc=g('pCall');if(pc){pc.textContent=rosCallLine();pc.className='pcall'+((ros.call||ros.running)&&rosPace().diff>=60?' warn':'')}
   g('pGo').textContent=ros.running?'Pause':'Start';
-  const bar=g('pBar');bar.innerHTML='';SEGS.forEach(([n,m],i)=>{const it=d.createElement('i');it.style.flex=m;if(i<ros.i)it.className='done';if(i===ros.i){const b=d.createElement('b');b.style.width=((1-ros.left/(m*60))*100)+'%';it.appendChild(b)}bar.appendChild(it)});
+  const bar=g('pBar');bar.innerHTML='';SEGS.forEach(([n,m],i)=>{const it=d.createElement('i');it.style.flex=m;if(i<ros.i)it.className='done';if(i===ros.i){const b=d.createElement('b');b.style.width=Math.min(100,(1-ros.left/(m*60))*100)+'%';it.appendChild(b)}bar.appendChild(it)});
   g('pTopic').textContent=s?themeFor({id:sid,...s}):'';
   try{w.resizeTo&&ros.i===2&&!('documentPictureInPicture' in window)}catch(e){}}
 
